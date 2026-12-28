@@ -6,7 +6,7 @@
 --   p + p/g/w    find: file, text in files, open file under cursor
 --   s + s/t      vertical split: same file, terminal
 --   t + t        terminal
---   x + f/n      format file, toggle file tree
+--   x + d/f/n    compare with disk, format file, toggle file tree
 -- Tab completes words, ESC ESC leaves terminal mode, + and - resize windows
 -- Built in: Q or Ctrl-click add cursors, Ctrl-L removes them, gcc comments a line
 -- Plugins: update with :packupdate, then :w to accept. Versions are in nvim-pack-lock.json
@@ -16,8 +16,9 @@ if vim.fn.has("nvim-0.12") == 0 then
 end
 
 vim.g.mapleader = " "
-vim.g.loaded_netrw = 1 -- the file tree replaces it
+vim.g.loaded_netrw = 1 -- the file tree replaces nvim's own folder browsers
 vim.g.loaded_netrwPlugin = 1
+vim.g.loaded_nvim_dir_plugin = true
 
 -- Options
 vim.o.number = true
@@ -31,26 +32,48 @@ vim.o.writebackup = false
 vim.o.swapfile = false
 vim.o.list = true
 vim.opt.listchars = { tab = "  ", trail = "·" }
-vim.opt.fillchars = { vert = "┃" }
+vim.opt.fillchars = { vert = "│", eob = " " } -- no ~ after the end of a file
 vim.opt.complete:append("o") -- also complete from language servers
 vim.opt.completeopt = { "menuone", "noselect", "popup" }
 
 -- Colors, the theme only knows the 256 color palette
 vim.o.termguicolors = false
 vim.cmd.colorscheme("256_noir")
-vim.cmd.highlight("WinSeparator ctermfg=DarkGray ctermbg=NONE cterm=NONE")
+vim.cmd.highlight("WinSeparator ctermfg=238 ctermbg=NONE cterm=NONE")
+
+-- One quiet status line for all windows, only the mode has a color
+vim.o.laststatus = 3
+vim.o.showmode = false
+vim.cmd.highlight("StatusLine ctermfg=250 ctermbg=235 cterm=NONE")
+local modes = {
+  n = { "NORMAL", 110 }, i = { "INSERT", 150 }, v = { "VISUAL", 180 }, V = { "V-LINE", 180 }, ["\22"] = { "V-BLOCK", 180 },
+  s = { "SELECT", 180 }, R = { "REPLACE", 174 }, c = { "COMMAND", 250 }, t = { "TERMINAL", 150 },
+}
+function _G.status_line()
+  local name, color = unpack(modes[vim.fn.mode()] or modes.n)
+  vim.api.nvim_set_hl(0, "StatusMode", { ctermfg = color, ctermbg = 235, cterm = { bold = true } })
+  local file = vim.bo.filetype == "NvimTree" and "files" or "%{get(b:, 'gitsigns_head', '')}  %f %m%r %{get(b:, 'disk', '')}"
+  return "%#StatusMode# " .. name .. " %* " .. file .. "%=" .. vim.diagnostic.status() .. "  %l:%c  %P "
+end
+vim.o.statusline = "%{%v:lua.status_line()%}"
 
 -- Plugins
+vim.g.rainbow_active = 1
+vim.g.rainbow_conf = { ctermfgs = { "red", "green", "blue" } }
 vim.pack.add({
   "https://github.com/nvim-tree/nvim-tree.lua", -- file tree
   "https://github.com/ibhagwan/fzf-lua", -- search files and text
   "https://github.com/lewis6991/gitsigns.nvim", -- changed lines, blame, diff
   "https://github.com/tpope/vim-sleuth", -- detect indentation of existing files
+  "https://github.com/luochen1990/rainbow", -- colored brackets
 })
 
 local function map(keys, action, desc, mode)
   vim.keymap.set(mode or "n", keys, action, { silent = true, desc = desc })
 end
+
+-- Colored brackets need the classic highlighting, which nvim replaces for Lua
+vim.api.nvim_create_autocmd("FileType", { pattern = "lua", callback = function() vim.treesitter.stop() end })
 
 -- File tree, without icons as they need a special font
 local tree = require("nvim-tree.api")
@@ -68,7 +91,6 @@ require("nvim-tree").setup({
   },
   on_attach = function(buf)
     tree.map.on_attach.default(buf)
-    vim.schedule(function() vim.wo[vim.fn.bufwinid(buf)].statusline = " files" end)
     -- "d" moves to the trash instead of deleting for good
     vim.keymap.set({ "n", "x" }, "d", tree.fs.trash, { buffer = buf })
     -- Open with a single click, but not when dragging the border
@@ -118,13 +140,37 @@ vim.api.nvim_create_autocmd("VimEnter", {
     tree.tree.toggle({ focus = ev.file == "" })
   end,
 })
--- Quit when the tree is the only window left
+-- Quit when the tree is the only window left. If something is unsaved, nvim asks,
+-- and "Cancel" shows the unsaved text
 vim.api.nvim_create_autocmd("BufEnter", {
-  nested = true,
-  callback = function()
-    if vim.bo.filetype == "NvimTree" and #vim.api.nvim_tabpage_list_wins(0) == 1 then vim.cmd("confirm quit") end
+  callback = vim.schedule_wrap(function()
+    if vim.bo.filetype ~= "NvimTree" or #vim.api.nvim_tabpage_list_wins(0) > 1 then return end
+    pcall(vim.cmd, "confirm quit")
+  end),
+})
+
+-- Files changed by other programs reload by themselves, "u" brings the old text back.
+-- With unsaved edits in the same file nothing is reloaded or asked, the status line
+-- says "changed on disk" instead. Then: SPACE x d compares, :e! takes the version on disk
+vim.api.nvim_create_autocmd("FileChangedShell", {
+  callback = function(ev)
+    vim.v.fcs_choice = ""
+    vim.b[ev.buf].disk = vim.v.fcs_reason == "deleted" and "deleted on disk" or "changed on disk"
+    vim.cmd.redrawstatus()
   end,
 })
+vim.api.nvim_create_autocmd({ "BufReadPost", "BufWritePost" }, { callback = function(ev) vim.b[ev.buf].disk = nil end })
+vim.uv.new_timer():start(1000, 1000, vim.schedule_wrap(function()
+  if vim.fn.mode() ~= "c" and vim.fn.getcmdwintype() == "" then vim.cmd("silent! checktime") end
+end))
+map("<leader>xd", function()
+  local file, filetype = vim.fn.expand("%:p"), vim.bo.filetype
+  vim.cmd("diffthis | vertical new | setlocal buftype=nofile bufhidden=wipe noswapfile")
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, vim.fn.readfile(file))
+  vim.bo.filetype = filetype
+  vim.bo.modifiable = false
+  vim.cmd("diffthis | wincmd p")
+end, "Compare with the version on disk")
 
 -- Passwords edited with "pass edit" must not end up in nvim's history files
 vim.api.nvim_create_autocmd({ "BufNewFile", "BufReadPre" }, {
@@ -151,7 +197,6 @@ map("<leader>gd", git.diffthis, "Diff")
 map("<leader>gh", function()
   vim.system({ "gh", "browse", vim.fn.expand("%:.") .. ":" .. vim.fn.line(".") })
 end, "Open on GitHub")
-vim.o.statusline = "%{get(b:, 'gitsigns_head', '')} " .. vim.o.statusline
 
 -- Buffers
 map("<leader>bn", vim.cmd.enew, "New buffer")
@@ -188,11 +233,26 @@ vim.keymap.set("i", "<S-Tab>", function()
   return vim.fn.pumvisible() == 1 and "<C-p>" or "<S-Tab>"
 end, { expr = true })
 
--- Language servers: errors, go to definition (Ctrl-]), docs (K). Only used if installed
-vim.lsp.config("ruff", { cmd = { "ruff", "server" }, filetypes = { "python" }, root_markers = { "pyproject.toml", ".git" } })
+-- Language servers, used if installed: "uv tool install ty" and "uv tool install ruff"
+--   gd or right click  go to definition, Ctrl-O goes back
+--   K                  show documentation
+--   grr / grn / gra    find uses / rename everywhere / quick fixes
+local python_root = { "pyproject.toml", "ty.toml", ".venv", ".git" }
+vim.lsp.config("ty", { cmd = { "ty", "server" }, filetypes = { "python" }, root_markers = python_root })
+vim.lsp.config("ruff", { cmd = { "ruff", "server" }, filetypes = { "python" }, root_markers = python_root })
 vim.lsp.config("clangd", { cmd = { "clangd" }, filetypes = { "c", "cpp" }, root_markers = { "compile_commands.json", ".git" } })
-for _, server in ipairs({ "ruff", "clangd" }) do
+for _, server in ipairs({ "ty", "ruff", "clangd" }) do
   if vim.fn.executable(server) == 1 then vim.lsp.enable(server) end
 end
+vim.api.nvim_create_autocmd("LspAttach", {
+  callback = function(ev)
+    vim.keymap.set("n", "gd", vim.lsp.buf.definition, { buffer = ev.buf, desc = "Go to definition" })
+    -- Suggest while typing, for example after a dot
+    local client = vim.lsp.get_client_by_id(ev.data.client_id)
+    if client and client:supports_method("textDocument/completion") then
+      vim.lsp.completion.enable(true, client.id, ev.buf, { autotrigger = true })
+    end
+  end,
+})
 vim.diagnostic.config({ virtual_text = true })
 map("<leader>xf", vim.lsp.buf.format, "Format file")

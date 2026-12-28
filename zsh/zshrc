@@ -103,3 +103,74 @@ alias mkdir="mkdir -p"
 alias find="noglob find"
 # Pasted links get escaped, so that ? and & don't need quotes
 autoload -Uz bracketed-paste-url-magic && zle -N bracketed-paste bracketed-paste-url-magic
+
+# Claude in the shell. Lines that don't start with a command, like "show large files",
+# or that end with a question mark go to Claude. A command it suggests lands on the
+# line, press Enter yourself to run it.
+#   Ctrl-G               asks even if the line starts with a command, like "find big files"
+#   Ctrl-G, empty line   starts a new conversation, also happens after 15 minutes
+# Claude sees the conversation and which commands ran since it started, not their output
+zmodload zsh/datetime
+_ask_log= _ask_waiting= _ask_time=0 _ask_ran=
+_ask() {
+  if [[ -z $BUFFER ]]; then
+    _ask_log= _ask_waiting=
+    zle -M "New conversation"
+    return
+  fi
+  (( EPOCHSECONDS - _ask_time > 900 )) && _ask_log=
+  local words=$BUFFER file=$(mktemp) suggestion text
+  zle -M "Asking Claude..."
+  zle -R
+  suggestion=$(ASK_LOG=${_ask_log[-6000,-1]} ask $words 2>|$file)
+  local failed=$?
+  text=$(<$file)
+  command rm -f $file
+  if (( failed )); then
+    zle -M "${text:-Cancelled}"
+    return
+  fi
+  print -rs -- "# $words"
+  _ask_log+="User: $words"$'\n'"You: $text${suggestion:+ \$ $suggestion}"$'\n'
+  _ask_time=$EPOCHSECONDS
+  zle -I
+  [[ -n $text ]] && print -r -- $text
+  BUFFER=$suggestion
+  CURSOR=$#BUFFER
+  _ask_waiting=
+  if [[ -z $suggestion && $text == *\? ]]; then
+    _ask_waiting=1
+    print "(your next line goes to Claude, an empty one stops that)"
+  fi
+}
+_ask_or_run() {
+  local words=(${=BUFFER})
+  if [[ $CONTEXT != start || $#words -eq 0 ]]; then
+    _ask_waiting=
+    zle accept-line
+  elif [[ -n $_ask_waiting ]]; then
+    zle _ask
+  elif [[ $BUFFER != *[\|\;\<\>\&\$\`]* && $words[1] =~ "^[[:alpha:]][[:alpha:]',?]*$" ]] &&
+       [[ $#words -gt 1 || $words[1] == *\? ]] &&
+       { [[ $words[-1] == *\? ]] || ! whence -- $words[1] >/dev/null }; then
+    zle _ask
+  else
+    zle accept-line
+  fi
+}
+_ask_preexec() {
+  _ask_ran=
+  [[ -n $_ask_log && $1 != (' '|pass|pfc|pc|export)* ]] && _ask_ran=$1
+}
+_ask_precmd() {
+  local code=$?
+  [[ -n $_ask_ran ]] && _ask_log+="Ran: $_ask_ran (exit code $code)"$'\n'
+  _ask_ran=
+}
+add-zsh-hook preexec _ask_preexec
+add-zsh-hook precmd _ask_precmd
+zle -N _ask
+zle -N _ask_or_run
+bindkey '^G' _ask
+bindkey '^M' _ask_or_run
+alias gpc='git push --set-upstream origin HEAD'
