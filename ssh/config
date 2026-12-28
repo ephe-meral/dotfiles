@@ -1,0 +1,15 @@
+# Shared SSH settings. This repo is public, so no hosts, users or keys in here.
+# Those go into ~/.ssh/config.local, which stays on the machine.
+Include ~/.ssh/config.local
+
+Host *
+  # UseKeychain only exists on macOS, other systems skip it
+  IgnoreUnknown UseKeychain
+  UseKeychain yes
+  AddKeysToAgent yes
+
+  # Only offer the keys listed here. Every machine has its own id_ed25519.
+  IdentitiesOnly yes
+  IdentityFile ~/.ssh/id_ed25519
+  # Old key, as a fallback. Remove once nothing uses it anymore.
+  IdentityFile ~/.ssh/id_rsa
