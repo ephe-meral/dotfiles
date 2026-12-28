@@ -56,6 +56,7 @@ end
 local tree = require("nvim-tree.api")
 require("nvim-tree").setup({
   hijack_directories = { enable = false }, -- handled below
+  filesystem_watchers = { enable = false }, -- crashed nvim on macOS when deleting a big folder
   update_focused_file = { enable = true },
   filters = { custom = { "^\\.git$" } },
   renderer = {
@@ -68,6 +69,8 @@ require("nvim-tree").setup({
   on_attach = function(buf)
     tree.map.on_attach.default(buf)
     vim.schedule(function() vim.wo[vim.fn.bufwinid(buf)].statusline = " files" end)
+    -- "d" moves to the trash instead of deleting for good
+    vim.keymap.set({ "n", "x" }, "d", tree.fs.trash, { buffer = buf })
     -- Open with a single click, but not when dragging the border
     vim.keymap.set("n", "<LeftRelease>", function()
       local pos = vim.fn.getmousepos()
@@ -78,6 +81,27 @@ require("nvim-tree").setup({
   end,
 })
 map("<leader>xn", tree.tree.toggle, "Toggle file tree")
+-- Pick up changes made by other programs: every second, compare the change times
+-- of the open folders, and only reload the tree if one of them is different
+local last = ""
+local function check_tree()
+  if not tree.tree.is_visible() then return end
+  local times = {}
+  local function add(folder)
+    local stat = vim.uv.fs_stat(folder.absolute_path)
+    if stat then table.insert(times, folder.absolute_path .. stat.mtime.sec .. "." .. stat.mtime.nsec) end
+    for _, node in ipairs(folder.nodes or {}) do
+      if node.open then add(node) end
+    end
+  end
+  add(tree.tree.get_nodes())
+  local now = table.concat(times, "\n")
+  if now ~= last then
+    last = now
+    tree.tree.reload()
+  end
+end
+vim.uv.new_timer():start(1000, 1000, vim.schedule_wrap(check_tree))
 
 -- Show the tree on start, except for single-purpose edits like commit messages
 local stdin = false
