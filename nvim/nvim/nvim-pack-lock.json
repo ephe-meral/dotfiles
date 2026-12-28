@@ -16,6 +16,10 @@
       "rev": "76ca1a20aa42edb5c65c19029968aad4625790dc",
       "src": "https://github.com/luochen1990/rainbow"
     },
+    "render-markdown.nvim": {
+      "rev": "980585a14875971b375d7736e1ac35152834fce0",
+      "src": "https://github.com/MeanderingProgrammer/render-markdown.nvim"
+    },
     "vim-sleuth": {
       "rev": "be69bff86754b1aa5adcbb527d7fcd1635a84080",
       "src": "https://github.com/tpope/vim-sleuth"

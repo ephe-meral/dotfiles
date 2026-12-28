@@ -6,7 +6,7 @@
 --   p + p/g/w    find: file, text in files, open file under cursor
 --   s + s/t      vertical split: same file, terminal
 --   t + t        terminal
---   x + d/f/n    compare with disk, format file, toggle file tree
+--   x + d/f/m/n  compare with disk, format file, formatted markdown, file tree
 -- Tab completes words, ESC ESC leaves terminal mode, + and - resize windows
 -- Built in: Q or Ctrl-click add cursors, Ctrl-L removes them, gcc comments a line
 -- Plugins: update with :packupdate, then :w to accept. Versions are in nvim-pack-lock.json
@@ -66,6 +66,7 @@ vim.pack.add({
   "https://github.com/lewis6991/gitsigns.nvim", -- changed lines, blame, diff
   "https://github.com/tpope/vim-sleuth", -- detect indentation of existing files
   "https://github.com/luochen1990/rainbow", -- colored brackets
+  "https://github.com/MeanderingProgrammer/render-markdown.nvim", -- formatted markdown
 })
 
 local function map(keys, action, desc, mode)
@@ -74,6 +75,39 @@ end
 
 -- Colored brackets need the classic highlighting, which nvim replaces for Lua
 vim.api.nvim_create_autocmd("FileType", { pattern = "lua", callback = function() vim.treesitter.stop() end })
+
+-- Markdown is shown formatted, except for the line with the cursor and while typing.
+-- SPACE x m switches between that and the plain text. No icons that need a special font
+for level, style in ipairs({
+  { ctermfg = 231, bold = true, underline = true }, { ctermfg = 231, bold = true }, { ctermfg = 180, bold = true },
+  { ctermfg = 180 }, { ctermfg = 245, bold = true }, { ctermfg = 245 },
+}) do
+  vim.api.nvim_set_hl(0, "@markup.heading." .. level .. ".markdown", style)
+end
+for name, style in pairs({
+  Code = { ctermbg = 235 }, CodeInline = { ctermfg = 180, ctermbg = 235 }, Quote = { ctermfg = 245 },
+  Bullet = { ctermfg = 110 }, Unchecked = { ctermfg = 245 }, Checked = { ctermfg = 150 }, Todo = { ctermfg = 180 },
+  TableHead = { ctermfg = 240 }, TableRow = { ctermfg = 240 }, Dash = { ctermfg = 240 },
+  Info = { ctermfg = 110 }, Hint = { ctermfg = 110 }, Success = { ctermfg = 150 }, Warn = { ctermfg = 180 }, Error = { ctermfg = 174 },
+}) do
+  vim.api.nvim_set_hl(0, "RenderMarkdown" .. name, style)
+end
+require("render-markdown").setup({
+  heading = { icons = { "" }, position = "inline", backgrounds = {} },
+  code = { language = false, border = "thick" },
+  checkbox = {
+    unchecked = { icon = "☐ " },
+    checked = { icon = "✔ " },
+    custom = { todo = { rendered = "◐ " } },
+  },
+  callout = { -- as long as "[!WARNING]", so that it is covered completely
+    note = { rendered = "Note      " }, tip = { rendered = "Tip       " }, important = { rendered = "Important   " },
+    warning = { rendered = "Warning   " }, caution = { rendered = "Caution   " },
+  },
+  link = { enabled = false },
+  sign = { enabled = false },
+})
+map("<leader>xm", "<cmd>RenderMarkdown toggle<cr>", "Toggle formatted markdown")
 
 -- File tree, without icons as they need a special font
 local tree = require("nvim-tree.api")
