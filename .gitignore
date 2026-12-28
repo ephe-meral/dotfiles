@@ -1,3 +1,7 @@
 .netrwhist
 plugged/
+.DS_Store
 
+# this repo is public: only the shared ssh config may be committed, never keys or hosts
+ssh/*
+!ssh/config
