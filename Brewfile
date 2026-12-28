@@ -13,3 +13,6 @@ brew "gh"
 # zsh, loaded in zsh/zshrc
 brew "zsh-autosuggestions"
 brew "zsh-history-substring-search"
+
+# editor
+brew "neovim"
