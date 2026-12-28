@@ -15,4 +15,5 @@ brew "zsh-autosuggestions"
 brew "zsh-history-substring-search"
 
 # editor
-brew "neovim"
+brew "neovim" # 0.12 or newer
+brew "ripgrep" # fast search in nvim

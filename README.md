@@ -81,7 +81,7 @@ $ git config --global user.name "ephe-meral"
 $ git config --global user.email "1501017+ephe-meral@users.noreply.github.com"
 ```
 
-Link the nvim config, and run `:PlugInstall` once inside nvim:
+Link the nvim config. It installs its plugins on the first start, and lists its keys at the top of `init.lua`:
 
 ```
 $ mkdir -p ~/.config
