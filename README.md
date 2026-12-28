@@ -43,7 +43,7 @@ This repo is public. Hostnames, key locations and the like belong in private not
 Install [Homebrew](https://brew.sh), then:
 
 ```
-$ brew install gnupg pass pass-otp gh
+$ brew install gnupg pass pass-otp fzf gh
 $ gpg --version
 ```
 
@@ -67,9 +67,21 @@ Choose SSH when `gh` asks, and let it upload the new public key.
 $ mkdir -p ~/projects
 $ git clone git@github.com:ephe-meral/dotfiles.git ~/projects/dotfiles
 $ ln -s ~/projects/dotfiles/ssh/config ~/.ssh/config
+$ brew bundle --file ~/projects/dotfiles/Brewfile
 ```
 
 Machine-specific hosts go into `~/.ssh/config.local`. Then set up [git](#git).
+
+Link the shell config and scripts, then open a new terminal:
+
+```
+$ mkdir -p ~/.bin
+$ ln -s ~/projects/dotfiles/zsh/zprofile ~/.zprofile
+$ ln -s ~/projects/dotfiles/zsh/zshrc ~/.zshrc
+$ ln -s ~/projects/dotfiles/bin/pfc ~/.bin/pfc
+```
+
+This is plain zsh with two plugins from the `Brewfile`. Tokens and other secrets go into `pass`, not into these files.
 
 #### 4. Password store
 
@@ -87,26 +99,6 @@ $ pass
 ## Install
 
 The following snippets are provided for convenience and to be able to selectively install stuff. Put them in a shell script in case you need to run things automagically.
-
-#### zsh
-
-Make sure to install this before linking the .zshrc file, then remove the one created
-by the script and link everything from `.zprezto/runcoms`
-
-```
-$ chsh -s /usr/local/bin/zsh
-$ git clone --recursive git@github.com:ephe-meral/prezto.git "${ZDOTDIR:-$HOME}/.zprezto"
-$ cd ~/.zprezto && git remote add upstream https://github.com/sorin-ionescu/prezto.git && cd -
-```
-
-To update Prezto, run:
-
-```
-$ cd ~/.zprezto
-$ git fetch upstream master && git rebase upstream/master
-$ git submodule update --init --recursive
-$ git push
-```
 
 #### git
 

@@ -1,0 +1,27 @@
+#!/bin/sh
+# pfc - pass find copy: pick a password store entry with fzf and copy its password
+# Usage: pfc [search term]...   (an entry has to match all terms)
+# Needs pass and fzf
+
+store="${PASSWORD_STORE_DIR:-$HOME/.password-store}"
+if [ ! -d "$store" ]; then
+    echo "Password store not found at $store" >&2
+    exit 1
+fi
+
+# -L because the store may be a symlink
+entries=$(cd "$store" && find -L . -name .git -prune -o -type f -name '*.gpg' -print |
+    sed -e 's|^\./||' -e 's|\.gpg$||' | sort)
+
+for term in "$@"; do
+    entries=$(printf '%s\n' "$entries" | grep -i -- "$term")
+done
+
+if [ -z "$entries" ]; then
+    echo "No matching password entries" >&2
+    exit 1
+fi
+
+selected=$(printf '%s\n' "$entries" | fzf --height 40% --reverse) || exit 1
+echo "Copying password for: $selected"
+exec pass show -c "$selected"

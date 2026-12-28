@@ -1,0 +1,105 @@
+# History
+HISTFILE=~/.zsh_history
+HISTSIZE=10000
+SAVEHIST=10000
+setopt SHARE_HISTORY EXTENDED_HISTORY HIST_IGNORE_ALL_DUPS HIST_IGNORE_SPACE HIST_VERIFY
+
+# Directories and safety: > doesn't overwrite files, use >| for that
+setopt AUTO_CD AUTO_PUSHD PUSHD_IGNORE_DUPS PUSHD_SILENT NO_CLOBBER INTERACTIVE_COMMENTS
+alias cp="cp -i"
+alias mv="mv -i"
+alias rm="rm -i"
+
+# Completion: menu, ignores upper and lower case
+autoload -Uz compinit && compinit -i
+zstyle ':completion:*' menu select
+zstyle ':completion:*' matcher-list 'm:{[:lower:][:upper:]}={[:upper:][:lower:]}' 'r:|[._-]=* r:|=*'
+
+# Vi keys
+bindkey -v
+KEYTIMEOUT=10
+bindkey '^?' backward-delete-char
+bindkey '^A' beginning-of-line
+bindkey '^E' end-of-line
+bindkey '^[[H' beginning-of-line
+bindkey '^[[F' end-of-line
+bindkey '^[[3~' delete-char
+bindkey '^[[Z' reverse-menu-complete
+
+# Prompt "yagni": first sign is green or red for a clean or dirty git repo,
+# second sign is > while typing and < in vi command mode
+setopt PROMPT_SUBST
+_prompt_git() {
+  local changes
+  if changes=$(git status --porcelain 2>/dev/null); then
+    _git_sign="%F{${${changes:+red}:-green}}>%f"
+  else
+    _git_sign='>'
+  fi
+}
+autoload -Uz add-zsh-hook && add-zsh-hook precmd _prompt_git
+_vi_sign='>'
+zle-keymap-select() { [[ $KEYMAP == vicmd ]] && _vi_sign='<' || _vi_sign='>'; zle reset-prompt }
+zle-line-init() { _vi_sign='>'; zle reset-prompt }
+zle -N zle-keymap-select
+zle -N zle-line-init
+PROMPT='${_git_sign}%B%F{white}${_vi_sign}%f%b '
+
+# Editor
+alias vi="nvim"
+alias vim="nvim"
+
+# Git
+alias gap="git add --patch"
+alias gcm="git commit --message"
+alias glg="git log --topo-order --graph --pretty=format:'%C(green)%h%C(reset) %s%C(red)%d%C(reset)%n'"
+alias gpl="git pull"
+alias gst="git status -bs"
+
+# Files
+alias la="ls -ltra"
+alias ll="ls -lh"
+
+# Passwords, see also bin/pfc
+alias pc="pass show -c"
+
+# Python
+(( $+commands[pyenv] )) && eval "$(pyenv init - zsh)"
+
+# Node: only load nvm on first use, because it is slow
+export NVM_DIR="$HOME/.config/nvm"
+if [[ -s "$NVM_DIR/nvm.sh" ]]; then
+  _load_nvm() { unset -f nvm npm npx node; source "$NVM_DIR/nvm.sh"; "$@" }
+  nvm()  { _load_nvm nvm "$@" }
+  npm()  { _load_nvm npm "$@" }
+  npx()  { _load_nvm npx "$@" }
+  node() { _load_nvm node "$@" }
+fi
+
+# Ctrl-R searches the history, Ctrl-T finds files
+(( $+commands[fzf] )) && source <(fzf --zsh)
+
+# Plugins, history search has to come last
+_plugins="$HOMEBREW_PREFIX/share"
+if [[ -r $_plugins/zsh-autosuggestions/zsh-autosuggestions.zsh ]]; then
+  source $_plugins/zsh-autosuggestions/zsh-autosuggestions.zsh
+  ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE='fg=blue'
+fi
+if [[ -r $_plugins/zsh-history-substring-search/zsh-history-substring-search.zsh ]]; then
+  source $_plugins/zsh-history-substring-search/zsh-history-substring-search.zsh
+  HISTORY_SUBSTRING_SEARCH_HIGHLIGHT_FOUND='fg=red'
+  bindkey '^[[A' history-substring-search-up
+  bindkey '^[[B' history-substring-search-down
+  bindkey '^[OA' history-substring-search-up
+  bindkey '^[OB' history-substring-search-down
+  bindkey -M vicmd 'k' history-substring-search-up
+  bindkey -M vicmd 'j' history-substring-search-down
+fi
+unset _plugins
+
+# Habits from Prezto
+alias gco="git checkout"
+alias mkdir="mkdir -p"
+alias find="noglob find"
+# Pasted links get escaped, so that ? and & don't need quotes
+autoload -Uz bracketed-paste-url-magic && zle -N bracketed-paste bracketed-paste-url-magic
