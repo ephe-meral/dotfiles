@@ -3,6 +3,10 @@
 Personal configuration files.
 Relies on the standard german keyboard layout.
 
+- OS: macOS, see [New Mac](#new-mac)
+
+The older Linux/FreeBSD setup, also available as the tag `pre-mac`:
+
 - OS: Voidlinux (alternatively: FreeBSD 11.x)
 - Terminal: alacritty
 - Windowmanager: i3
@@ -29,6 +33,56 @@ Relies on the standard german keyboard layout.
 - More stuff: (based on need)
   - [tectonic](https://tectonic-typesetting.github.io/en-US/)
   - [entr](http://entrproject.org/)
+
+## New Mac
+
+This repo is public. Hostnames, key locations and the like belong in private notes, not in here.
+
+#### 1. Tools
+
+Install [Homebrew](https://brew.sh), then:
+
+```
+$ brew install gnupg pass pass-otp gh
+$ gpg --version
+```
+
+GnuPG needs to be 2.5 or newer, older versions can't read the password store.
+
+#### 2. SSH key
+
+Every machine gets its own key, protected by a passphrase that the Mac keychain remembers. Keys are never copied between machines.
+
+```
+$ ssh-keygen -t ed25519 -C "[machine name]"
+$ ssh-add --apple-use-keychain ~/.ssh/id_ed25519
+$ gh auth login
+```
+
+Choose SSH when `gh` asks, and let it upload the new public key.
+
+#### 3. This repo and the SSH config
+
+```
+$ mkdir -p ~/projects
+$ git clone git@github.com:ephe-meral/dotfiles.git ~/projects/dotfiles
+$ ln -s ~/projects/dotfiles/ssh/config ~/.ssh/config
+```
+
+Machine-specific hosts go into `~/.ssh/config.local`. Then set up [git](#git).
+
+#### 4. Password store
+
+Get the exported `pass` key from its secure location, import it and mark it as trusted. Without the trust, `pass` can read entries but not save them.
+
+```
+$ gpg --import [key file]
+$ gpg -K
+$ gpg --quick-set-ownertrust [fingerprint] ultimate
+$ rm [key file]
+$ git clone [password store repo] ~/.password-store
+$ pass
+```
 
 ## Install
 
