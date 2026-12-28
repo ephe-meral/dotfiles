@@ -54,6 +54,15 @@ $ git submodule update --init --recursive
 $ git push
 ```
 
+#### git
+
+Use the GitHub noreply address, so that commits don't expose a real email address:
+
+```
+$ git config --global user.name "ephe-meral"
+$ git config --global user.email "1501017+ephe-meral@users.noreply.github.com"
+```
+
 #### this repo
 
 ```
