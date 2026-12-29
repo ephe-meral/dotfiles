@@ -152,6 +152,8 @@ def check(name, own):
         return lines + ["  NOT CHECKED    found no keys, so this server probably keeps them elsewhere"], False
     if own and "this machine" in own.values() and not any(own.get(data) == "this machine" for data in seen):
         lines.append("  NOTE           this machine's key is not on it, add it with ssh-copy-id")
+    if "recovery" in own.values() and not any(own.get(data) == "recovery" for data in seen):
+        lines.append("  NOTE           the recovery key is not on it, which is fine for servers of clients")
     for setting in filter(None, map(str.strip, parts[2].split("\n"))):
         if setting == "HIDDEN":
             lines.append("  NOTE           its settings can't be read, so it may accept more keys than these")

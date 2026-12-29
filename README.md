@@ -156,6 +156,13 @@ $ sshnew backup joe@203.0.113.7       # then: ssh backup
 $ sshnew phone joe@192.0.2.8:8022 "Termux, needs the VPN"
 ```
 
+If there is a `~/.ssh/recovery.pub`, it also asks whether to add that one. This is the recovery key: a spare for own servers, in case this machine is lost or broken. It's made once, and the private half (`~/.ssh/recovery`) belongs somewhere safe, not on a machine in daily use:
+
+```
+$ ssh-keygen -t ed25519 -a 200 -C recovery -f ~/.ssh/recovery
+$ ssh-copy-id -f -i ~/.ssh/recovery.pub NAME     # for servers added before
+```
+
 #### sshcheck
 
 Shows which keys the servers in `~/.ssh/config.local` accept for the user that logs in. It only reads.

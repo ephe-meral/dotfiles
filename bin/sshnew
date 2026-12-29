@@ -6,12 +6,15 @@ Usage: sshnew NAME [USER@]HOST[:PORT] [note]
 
 After that, "ssh NAME" is enough. The first time, it asks for the server's password or uses an
 older key. The server is only saved if this machine's key works. Nothing is ever removed, neither
-servers nor keys. An IPv6 address with a port needs brackets: [2001:db8::1]:2222
+servers nor keys. If there is a recovery key, it asks whether to add that too: a spare for own
+servers, in case this machine is lost. Only its public half is needed here, ~/.ssh/recovery.pub
+
+An IPv6 address with a port needs brackets: [2001:db8::1]:2222
 """
 import fcntl, os, re, shlex, signal, subprocess, sys, tempfile, time
 
 SSH = os.path.expanduser("~/.ssh")
-KEY, LIST = os.path.join(SSH, "id_ed25519"), os.path.join(SSH, "config.local")
+KEY, LIST, RECOVERY = (os.path.join(SSH, name) for name in ("id_ed25519", "config.local", "recovery.pub"))
 
 
 def output(*command):
@@ -101,6 +104,35 @@ def try_login(name, fingerprint):
     return "".join(letter if letter.isprintable() else "?" for letter in problems[-1].rstrip(".")) if problems else "The server doesn't answer"
 
 
+def copy_key(name, file):
+    """If the key was added. -f because otherwise it does nothing if another key already works"""
+    try:
+        return subprocess.run(["ssh-copy-id", "-f", "-o", "ConnectTimeout=10", "-i", file, name],
+                              stdout=subprocess.DEVNULL, timeout=180).returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
+
+
+def offer_recovery(name):
+    if not os.path.isfile(RECOVERY) or not sys.stdin.isatty():
+        return
+    parts = read(RECOVERY).split()
+    if len(parts) < 2 or not re.fullmatch(r"(ssh|ecdsa|sk)-[\w@.-]+", parts[0], re.A) or not re.fullmatch(r"[A-Za-z0-9+/]+=*", parts[1]):
+        return print(f"{RECOVERY} is not a public key, skipped", file=sys.stderr)
+    print("Add your recovery key too? Yes for own servers, no for those of clients [y/N] ", end="", flush=True)
+    if not sys.stdin.readline().strip().lower().startswith("y"):
+        return
+    try:
+        there = subprocess.run(["ssh", "-o", "ConnectTimeout=10", "--", name, f"grep -qF {parts[1]} ~/.ssh/authorized_keys"],
+                               stdin=subprocess.DEVNULL, capture_output=True, timeout=30).returncode == 0
+    except subprocess.TimeoutExpired:
+        there = False
+    if there or copy_key(name, RECOVERY):
+        print("The recovery key is on it")
+    else:
+        print(f"Could not add the recovery key. Try again with: ssh-copy-id -f -i {RECOVERY} {name}", file=sys.stderr)
+
+
 def main():
     if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help"):
         return print(__doc__)
@@ -145,13 +177,7 @@ def main():
             print("Testing the login...", flush=True)
             problem = try_login(name, fingerprint)
             if problem in ("no key", "older key"):
-                # -f because otherwise it does nothing if an older key still works
-                try:
-                    failed = subprocess.run(["ssh-copy-id", "-f", "-o", "ConnectTimeout=10", "-i", KEY + ".pub", name],
-                                            stdout=subprocess.DEVNULL, timeout=180).returncode
-                except subprocess.TimeoutExpired:
-                    failed = True
-                if failed:
+                if not copy_key(name, KEY + ".pub"):
                     sys.exit("Could not add the key, nothing was saved")
                 problem = try_login(name, fingerprint)
                 if problem in ("no key", "older key"):
@@ -172,7 +198,9 @@ def main():
                     file.truncate(len(before))
                 else:
                     print(f"config.local was changed in the meantime, look if {name} is still in it", file=sys.stderr)
-    print(f"Saved as {name} in ~/.ssh/config.local\n", flush=True)
+    print(f"Saved as {name} in ~/.ssh/config.local", flush=True)
+    offer_recovery(name)
+    print(flush=True)
     os.execv(sys.executable, [sys.executable, os.path.join(os.path.dirname(os.path.realpath(__file__)), "sshcheck"), name])
 
 
