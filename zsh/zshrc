@@ -160,7 +160,7 @@ _ask_or_run() {
 }
 _ask_preexec() {
   _ask_ran=
-  [[ -n $_ask_log && $1 != (' '|pass|pfc|pc|export)* ]] && _ask_ran=$1
+  [[ -n $_ask_log && $1 != (' '|pass|sshnew|sshcheck|pfc|pc|export)* ]] && _ask_ran=$1
 }
 _ask_precmd() {
   local code=$?
