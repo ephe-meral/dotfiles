@@ -17,6 +17,15 @@ This repo is public. Hostnames, key locations and the like belong in private not
 
 #### 1. Tools
 
+Let `sudo` accept the fingerprint, so that installing things doesn't ask for the password every time:
+
+```
+$ sed 's/^#auth/auth/' /etc/pam.d/sudo_local.template | sudo tee /etc/pam.d/sudo_local
+$ sudo -k; sudo echo works
+```
+
+This only affects `sudo` on this Mac, the password still works. The fingerprint window doesn't show which command asks, so cancel it if it comes up unexpectedly. To undo it: `sudo rm /etc/pam.d/sudo_local`.
+
 Install [Homebrew](https://brew.sh), then:
 
 ```
