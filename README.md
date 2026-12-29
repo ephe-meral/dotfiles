@@ -6,7 +6,8 @@ Relies on the standard german keyboard layout.
 | Where | What |
 |---|---|
 | `Brewfile` | Tools to install with Homebrew |
-| `bin/` | Own scripts |
+| `setup.sh` | Links everything below into the home folder, asks before each one |
+| `bin/` | Own scripts, see [Scripts](#scripts) |
 | `nvim/`, `ssh/`, `tmux/`, `zsh/` | Configs that work on any system |
 | `LINUX.md` | Notes for setting up Linux or BSD again |
 
@@ -37,27 +38,20 @@ $ gh auth login
 
 Choose SSH when `gh` asks, and let it upload the new public key.
 
-#### 3. This repo and the SSH config
+#### 3. This repo
 
 ```
 $ mkdir -p ~/projects
 $ git clone git@github.com:ephe-meral/dotfiles.git ~/projects/dotfiles
-$ ln -s ~/projects/dotfiles/ssh/config ~/.ssh/config
 $ brew bundle --file ~/projects/dotfiles/Brewfile
+$ ~/projects/dotfiles/setup.sh
 ```
 
-Machine-specific hosts go into `~/.ssh/config.local`. Then set up [git](#5-git-and-editor).
+`setup.sh` asks before linking each config and every script in `bin/`. An existing file is kept as `[name].before-dotfiles`. It can run again at any time, for example after adding a script. Then open a new terminal and set up [git](#5-git).
 
-Link the shell config and scripts, then open a new terminal:
+Machine-specific SSH hosts go into `~/.ssh/config.local`, also keys other than `id_ed25519` and `id_rsa`. If `ssh` stops with "Bad SSH2 KexAlgorithms", the system is too old for the post-quantum setting, see `ssh/config`.
 
-```
-$ mkdir -p ~/.bin
-$ ln -s ~/projects/dotfiles/zsh/zprofile ~/.zprofile
-$ ln -s ~/projects/dotfiles/zsh/zshrc ~/.zshrc
-$ ln -s ~/projects/dotfiles/bin/pfc ~/.bin/pfc
-```
-
-This is plain zsh with two plugins from the `Brewfile`. Tokens and other secrets go into `pass`, not into these files.
+The shell is plain zsh with two plugins from the `Brewfile`. Tokens and other secrets go into `pass`, not into these files.
 
 #### 4. Password store
 
@@ -72,7 +66,7 @@ $ git clone [password store repo] ~/.password-store
 $ pass
 ```
 
-#### 5. Git and editor
+#### 5. Git
 
 Use the GitHub noreply address, so that commits don't expose a real email address:
 
@@ -81,11 +75,74 @@ $ git config --global user.name "ephe-meral"
 $ git config --global user.email "1501017+ephe-meral@users.noreply.github.com"
 ```
 
-Link the nvim config. It installs its plugins on the first start, and lists its keys at the top of `init.lua`:
+The nvim config installs its plugins on the first start, and lists its keys at the top of `init.lua`.
+
+## Scripts
+
+Each one explains its options at the top of the file, `phrase` and `passcheck` also with `-h`. `setup.sh` finds new ones in `bin/` by itself, and shows the line `name - what it does` from their top.
+
+#### ask
+
+Asks Claude for a command, in plain words. It only suggests, nothing runs by itself. Needs [Claude Code](https://code.claude.com/docs): `brew install --cask claude-code`, then `claude` once to log in.
 
 ```
-$ mkdir -p ~/.config
-$ ln -s ~/projects/dotfiles/nvim/nvim ~/.config/nvim
+$ show large files                    # goes to Claude, as it isn't a command
+$ some-command 2>&1 | ask why does this fail
+$ ask -s debian restart nginx         # for another machine
 ```
 
-For tmux, if needed: `ln -s ~/projects/dotfiles/tmux/.tmux.conf ~/.tmux.conf`
+The first line works because of `zsh/zshrc`, which also remembers the conversation. `Ctrl-G` asks even if the line starts with a command, and on an empty line it starts over. Claude knows the scripts in `bin/` from the explanation at their top, and can look up one man page if it isn't sure. It gets the conversation, the folder, its file names and the commands that ran since, but not their output.
+
+#### pfc
+
+Finds an entry in `pass` and copies its password. Needs `fzf`.
+
+```
+$ pfc                                 # pick from all entries
+$ pfc mail work                       # only those that match both
+```
+
+#### phrase
+
+Makes a password that is a small sentence, like `3#red#harbors#FOLLOW#1#shy#tiger!`, and tells how to say it to somebody. The words are in `bin/phrase.words`.
+
+```
+$ phrase                              # show one
+$ phrase -m 24                        # at most 24 characters, leaves out words if needed
+$ phrase -s .                         # always dots between the words
+$ phrase -e                           # only English, otherwise 3 in 10 have a foreign word
+$ phrase -l                           # long, for keys and disks
+```
+
+#### passnew
+
+Makes a new entry in `pass` with a password from `phrase`, and opens it in the editor to add the rest. It never touches an entry that exists. At the end it copies the password.
+
+```
+$ passnew web/example
+$ passnew web/example -m 24           # options after the name go to phrase
+```
+
+A new entry looks like this:
+
+```
+[password]
+---
+site: 
+user: 
+mail: 
+pass: 
+```
+
+#### passcheck
+
+Goes through `pass` and lists leaked, reused, short and old passwords, and unusual notes. It never changes an entry or shows a password. For leaks, it sends the first 5 characters of each password's SHA-1 hash to [Have I Been Pwned](https://haveibeenpwned.com/Passwords).
+
+```
+$ passcheck | less                    # everything
+$ passcheck web                       # only one folder
+$ passcheck -o                        # offline, without the leak check
+$ passcheck -y 8                      # old means 8 years instead of 5
+```
+
+The list contains entry names, so it shouldn't be shared.

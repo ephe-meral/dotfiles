@@ -15,6 +15,7 @@ Follow [New Mac](README.md#new-mac), with these differences:
 - Install the tools from the `Brewfile` with the system's package manager
 - **Check `gpg --version` first.** The password store needs GnuPG 2.5 or newer, and many distributions still had 2.4 in 2026
 - `ssh-add` has no `--apple-use-keychain`, use the desktop's keyring or enter the passphrase once per login
+- `ssh/config` needs OpenSSH 9.9 or newer. On older ones `ssh` stops with "Bad SSH2 KexAlgorithms", then remove the first name in that line
 - The nvim config needs version 0.12 or newer
 - `zsh/zshrc` looks for its two plugins in the Homebrew folder, so adjust that path
 

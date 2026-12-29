@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""phrase - make a password that is a small sentence, like 3#red#harbors#FOLLOW#1#shy#tiger!
+
+Usage: phrase [options]         show one. To save it in pass, use passnew
+
+  -m LENGTH  at most this many characters. If there is little space, it leaves out parts
+             of the sentence, like 3#tigers#FOLLOW#1#harbor!
+  -l         long: two actions, for things that are encrypted with it (keys, disks)
+  -s SEP     always this between the words. For example -s . or -s - or -s ""
+  -e         only English. Normally 3 in 10 sentences have one foreign word, which is an
+             adjective or a noun in German, French, Portuguese or Norwegian
+  -f         always one foreign word
+  -p         plain: only lowercase words and spaces
+  -n COUNT   show several
+
+What goes between the words, which word stands out and the mark at the end are random too.
+A second line tells how to say it to somebody, unless the output goes to another program.
+
+The words are in phrase.words, next to this script. Every choice is made by the secure
+random generator of the system. The strength in bits assumes that an attacker knows this
+script. Picking a favorite out of several makes it a little weaker.
+"""
+import getopt, itertools, math, os, secrets, sys
+from collections import Counter
+
+LOWEST, ONLINE, OFFLINE = 25, 50, 75  # bits: refuse below, needed for a website, for something encrypted
+FOREIGN = 0.3  # chance that a sentence has a foreign word
+AND = ["and"]
+MARKS = {"!": "exclamation mark", "?": "question mark", ".": "dot"}
+SEPARATORS = {" ": "spaces", "-": "dashes", ".": "dots", ",": "commas", ":": "colons", "+": "plus signs", "#": "hashes",
+              "_": "underscores", "=": "equal signs", "*": "stars", "": "nothing"}
+IRREGULAR = {"child": "children", "person": "people", "foot": "feet", "tooth": "teeth", "goose": "geese",
+             "mouse": "mice", "ox": "oxen", "deer": "deer", "sheep": "sheep", "stomach": "stomachs"}
+
+
+def with_s(word):
+    """For a noun more than one, for a verb he/she/it"""
+    if word.endswith(("s", "x", "z", "ch", "sh", "do", "go", "tato", "mato")):
+        return word + "es"
+    if word.endswith("y") and word[-2] not in "aeiou":
+        return word[:-1] + "ies"
+    return word + "s"
+
+
+def plural(noun):
+    if noun in IRREGULAR:
+        return IRREGULAR[noun]
+    if noun.endswith("man"):
+        return noun[:-3] + "men"
+    if noun.endswith(("leaf", "loaf", "shelf", "wolf", "knife", "wife")):
+        return noun.rstrip("e")[:-1] + "ves"
+    return noun if noun.endswith("fish") else with_s(noun)
+
+
+def read_words():
+    lists, current = {}, None
+    with open(os.path.join(os.path.dirname(os.path.realpath(__file__)), "phrase.words")) as file:
+        for line in file:
+            if line.startswith("["):
+                current = lists.setdefault(line.strip("[]\n"), set())
+            elif current is not None and not line.startswith("#"):
+                current.update(line.split())
+    return {name: sorted(words) for name, words in lists.items()}
+
+
+known = {}
+
+
+def sentences(slots, room):
+    """How many different sentences there are with at most this many letters in total"""
+    if room < 0:
+        return 0
+    if not slots:
+        return 1
+    key = tuple(map(id, slots)), room
+    if key not in known:
+        lengths = Counter(map(len, slots[0]))
+        known[key] = sum(n * sentences(slots[1:], room - length) for length, n in lengths.items())
+    return known[key]
+
+
+def pick(slots, room):
+    """One of these sentences, all of them equally likely"""
+    if not slots:
+        return []
+    ticket = secrets.randbelow(sentences(slots, room))
+    for word in slots[0]:
+        ticket -= sentences(slots[1:], room - len(word))
+        if ticket < 0:
+            return [word] + pick(slots[1:], room - len(word))
+
+
+def shapes(long, shorter):
+    """Kinds of words: a number, adjective, noun and verb each. The verb goes with the first noun"""
+    if long:
+        return ["#an v #an & v #an"]
+    return ["#an v #an"] + (["#an v #n", "#n v #an", "#n v #n", "#an #n", "#n #an", "#n #n", "#an"] if shorter else [])
+
+
+def styles(length):
+    """Every word with a capital, or one word with a capital, or one word all in capitals"""
+    return [("all", 0)] + [(kind, word) for kind in ("first", "whole") for word in range(length)]
+
+
+def main():
+    try:
+        options, names = getopt.gnu_getopt(sys.argv[1:], "lfem:s:pn:h", ["help"])
+        options = dict(options)
+        limit, count = int(options.get("-m", 1000)), int(options.get("-n", 1))
+    except (getopt.GetoptError, ValueError) as error:
+        sys.exit(f"{error}\n\n{__doc__}")
+    if "-h" in options or "--help" in options:
+        return print(__doc__)
+    if names:
+        sys.exit(f"phrase only shows passwords. To save one in pass: passnew {names[0]}")
+    if limit < 1 or count < 1:
+        sys.exit("-m and -n need a number above 0")
+    if "-e" in options and "-f" in options:
+        sys.exit("Either -e (only English) or -f (always a foreign word)")
+    if not options.get("-s", "").isprintable():
+        sys.exit("-s only works with visible characters and spaces")
+
+    words = read_words()
+    pairs = [noun.split("/") for noun in words["foreign nouns"]]
+    foreign_words = set(words["foreign adjectives"]) | set(itertools.chain(*pairs))
+    # Lists for one (False) and many (True), and the same with foreign words
+    nouns = {False: words["nouns"], True: [plural(noun) for noun in words["nouns"]]}
+    foreign_nouns = {False: [one for one, _ in pairs], True: [many for _, many in pairs]}
+    verbs = {False: [with_s(verb) for verb in words["verbs"]], True: words["verbs"]}
+    plain = "-p" in options
+    separators = [options["-s"]] if "-s" in options else [" "] if plain else list(SEPARATORS)
+    marks = [""] if plain else list(MARKS)
+
+    # All ways to build a sentence, for English ones (False) and those with a foreign word (True):
+    # separator, one or many for each noun, position of each number, word lists, room for letters, number of results
+    choices = {False: [], True: []}
+    for shape in shapes("-l" in options, "-m" in options):
+        kinds = shape.replace(" ", "").replace("#", "")
+        starts = [len(shape[:at].replace(" ", "").replace("#", "")) for at, kind in enumerate(shape) if kind == "#"]
+        can_slip = [at for at, kind in enumerate(kinds) if kind in "an"]
+        numbers = 0 if plain else len(starts)
+        for many in itertools.product([False] if plain else [False, True], repeat=len(starts)):
+            for slip in ([] if "-f" in options else [None]) + ([] if "-e" in options else can_slip):
+                slots, noun = [], iter(many)
+                for at, kind in enumerate(kinds):
+                    if kind == "a":
+                        slots.append(words["foreign adjectives"] if at == slip else words["adjectives"])
+                    elif kind == "n":
+                        slots.append((foreign_nouns if at == slip else nouns)[next(noun)])
+                    else:
+                        slots.append(AND if kind == "&" else verbs[many[0]])
+                for separator in separators:
+                    room = limit - len(separator) * (len(slots) + numbers - 1) - numbers - len(marks[0])
+                    ways = sentences(slots, room) * 8 ** sum(many)  # 1 is one, 2 to 9 are many
+                    ways *= 1 if plain else len(styles(len(slots))) * len(marks)
+                    if ways:
+                        choices[slip is not None].append((separator, many, starts, slots, room, ways))
+
+    fitting = {foreign: sum(choice[-1] for choice in some) for foreign, some in choices.items()}
+    chance = {True: FOREIGN if fitting[False] else 1}
+    chance[False] = 1 - chance[True] if fitting[True] else 1
+    # The strength of the most likely passwords, as an attacker would start with those
+    fits = [fitting[foreign] / chance[foreign] for foreign in fitting if fitting[foreign]]
+    bits = int(math.log2(min(fits))) if fits else 0
+    if bits < LOWEST:
+        sys.exit(f"{limit} characters are too few for a sentence. Use random ones: pass generate -c NAME {limit}")
+
+    def make():
+        """The password, and how to say it"""
+        foreign = fitting[True] > 0 and secrets.randbelow(1000) < 1000 * chance[True]
+        ticket = secrets.randbelow(fitting[foreign])  # everything that fits is equally likely
+        for separator, many, starts, slots, room, ways in choices[foreign]:
+            ticket -= ways
+            if ticket < 0:
+                break
+        chosen = pick(slots, room)
+        said = list(chosen)
+        how = [f"{SEPARATORS.get(separator, separator)} between"]
+        how += [f'"{word}" is spelled {"-".join(word.upper())}' for word in chosen if foreign and word in foreign_words]
+        if not plain:
+            kind, at = secrets.choice(styles(len(chosen)))
+            word = chosen[at]
+            name = f'"{word}"'
+            if chosen.count(word) > 1:
+                name = f"the {['first', 'second', 'third'][chosen[:at].count(word)]} {name}"
+            if kind == "all":
+                chosen = [each.capitalize() for each in chosen]
+                how.append("every word with a capital")
+            else:
+                chosen[at] = word.capitalize() if kind == "first" else word.upper()
+                how.append(name + (" with a capital" if kind == "first" else " all in capitals"))
+            for one, at in reversed(list(zip(many, starts))):
+                number = str(2 + secrets.randbelow(8) if one else 1)
+                chosen.insert(at, number)
+                said.insert(at, number)
+        mark = secrets.choice(marks)
+        if mark:
+            how.append(f"{MARKS[mark]} at the end")
+        return separator.join(chosen) + mark, " ".join(said) + "; " + ", ".join(how)
+
+    if bits >= OFFLINE:
+        use = "strong enough to encrypt with"
+    elif bits >= ONLINE:
+        use = "good for websites, not for keys and disks"
+    else:
+        use = "WEAK, only for logins that lock after a few wrong tries"
+    print(f"{bits} bits, {use}", file=sys.stderr)
+    for _ in range(count):
+        password, spoken = make()
+        print(password, flush=True)
+        if not plain and sys.stdout.isatty():
+            print(f"  {spoken}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except FileNotFoundError as error:
+        sys.exit(f"Missing: {error.filename}")
+    except KeyboardInterrupt:
+        sys.exit("\nStopped")

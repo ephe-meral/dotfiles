@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+"""passcheck - find leaked, reused, short and old passwords and unusual notes in pass
+
+Usage: passcheck [-o] [-y YEARS] [folder in the store]
+
+  -o        offline: everything except leaked passwords
+  -y YEARS  what counts as old, 5 if not given
+
+Entries are only read, never changed. The password is expected in the first line, with
+former ones below it, then dashes, then notes. The former ones and a "pass: ..." in the
+notes are also checked, but reported separately. Entries that look different are listed.
+
+Passwords stay in memory: they are never shown, written to disk or sent. Only the first 5
+of the 40 characters of their SHA-1 hash go to haveibeenpwned.com, which answers with all
+known leaked hashes that start like this, and the comparison happens here.
+The output shows entry names, so don't share it. The totals at the end are fine.
+"""
+import getopt, hashlib, http.client, os, re, subprocess, sys, time, unicodedata, urllib.request
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+
+SERVICE = "https://api.pwnedpasswords.com/range/"
+SHORT = 10  # fewer characters than this
+BULK = 10  # commits with more entries than this are imports or re-encryption, not new passwords
+ANSWER = re.compile(r"([0-9A-F]{35}):([0-9]+)")
+DASHES = re.compile(r"-+|[=_*~\u2013\u2014]{2,}")
+PASS = re.compile(r"pass(?:word)?\s*:", re.I)
+OTHER = re.compile(r"\w+://|(user(name)?|login|e-?mail|url|pin)\s*[:=]|[^\s@]+@[^\s@]+\.[a-z]+$", re.I)
+
+
+def sha1(password):
+    return hashlib.sha1(password.encode(errors="surrogateescape")).hexdigest().upper()
+
+
+def understand(text):
+    """The current password or None, others that may be outdated, and what is unusual about the note"""
+    lines = text.decode(errors="surrogateescape").split("\n")
+    first, rest = lines[0].strip(), [line.strip() for line in lines[1:]]
+    fields = [line[PASS.match(line).end():].strip() for line in [first] + rest if PASS.match(line)]
+    fields = [field for field in dict.fromkeys(fields) if field]
+    below = next((line for line in rest if line), "")
+    end = next((number for number, line in enumerate(rest) if DASHES.fullmatch(line)), None)
+    above = [line for line in rest[:end or 0] if line and not PASS.match(line) and not line.startswith("otpauth://")]
+    if DASHES.fullmatch(first):  # a secure note, the next dashes are part of it
+        above = []
+    remarks = []
+    if any(OTHER.match(line[:300]) for line in above):
+        remarks.append("something else than passwords above the dashes")
+        above = [line for line in above if not OTHER.match(line[:300])]
+
+    if first and not DASHES.fullmatch(first) and not PASS.match(first):
+        if OTHER.match(first[:300]):
+            remarks.append("first line looks like something else than a password")
+            return None, list(dict.fromkeys([first] + above + fields)), remarks
+        if lines[0].rstrip("\r") != first or not first.isprintable():
+            remarks.append("invisible characters or spaces around the password")
+        if below and end is None and not below.startswith("otpauth://"):
+            remarks.append("no dashes below the first line, is it a password?")
+        return first, [other for other in dict.fromkeys(above + fields) if other != first], remarks
+
+    if fields:
+        remarks.append("password is not in the first line, but after \"pass:\"")
+        if len(fields) > 1:
+            remarks[-1] = "no password in the first line, but several \"pass:\""
+            return None, list(dict.fromkeys(fields + above)), remarks
+        return fields[0], [line for line in dict.fromkeys(above) if line != fields[0]], remarks
+    if not first and below and not DASHES.fullmatch(below):
+        remarks.append("starts with an empty line, but no dashes below it")
+    if not first and not below:
+        remarks.append("empty")
+    return None, list(dict.fromkeys(above)), remarks
+
+
+def find_entries(store, folder):
+    """Names of all entries. Something that is linked to only counts once, with its original name if possible"""
+    found, files_seen = [], set()
+    for links in (False, True):  # originals first, as git only knows those
+        folders_seen = set()
+        for path, folders, files in os.walk(os.path.join(store, folder), followlinks=links):
+            if os.path.realpath(path) in folders_seen:
+                folders.clear()
+                continue
+            folders_seen.add(os.path.realpath(path))
+            folders[:] = sorted(name for name in folders if not name.startswith("."))
+            for name in sorted(files):
+                file = os.path.join(path, name)
+                if name.endswith(".gpg") and os.path.realpath(file) not in files_seen and (links or not os.path.islink(file)):
+                    files_seen.add(os.path.realpath(file))
+                    found.append(os.path.relpath(file, store)[:-4])
+    return sorted(found)
+
+
+def same_name(name):
+    return unicodedata.normalize("NFC", name)
+
+
+def last_changes(store):
+    """When each entry was last changed according to git: (time, exact). Not exact if only bulk changes are known"""
+    command = ["git", "-C", store, "-c", "core.fsmonitor=false", "log", "-z", "--relative", "--no-merges", "--no-color",
+               "--no-show-signature", "--no-ext-diff", "--no-textconv", "--name-status", "-M", "--format=%x01%ct"]
+    result = subprocess.run(command, capture_output=True, env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
+    if result.returncode:
+        if os.path.exists(os.path.join(store, ".git")):
+            print("git says: " + result.stderr.decode(errors="replace").strip(), file=sys.stderr)
+        return {}
+    changes, today = {}, {}  # today: what an older name is called now, None if that entry is gone
+    for commit in result.stdout.decode(errors="surrogateescape").split("\x01")[1:]:
+        when, *fields = commit.split("\0")
+        rows, fields = [], iter(field.lstrip("\n") if at == 0 else field for at, field in enumerate(fields))
+        for status in fields:
+            if status:
+                rows.append((status, next(fields), next(fields) if status[0] in "RC" else None))
+        ended, renamed = {}, {}
+        for status, name, new in rows:
+            now = today.get(new or name, new or name)
+            if status[0] in "ADRC":  # in older commits, this name was another entry or none
+                ended[new or name] = None
+            if status[0] == "R":
+                renamed[name] = now
+            if status[0] == "D" or status == "R100" or now is None:
+                continue
+            key = same_name(now[:-4])
+            if not changes.get(key, (0, False))[1]:
+                changes[key] = (int(when), len(rows) <= BULK)
+        today.update({**ended, **renamed})
+    return changes
+
+
+def read_note(store, entry):
+    """The text, or None and the reason if it can't be decrypted"""
+    # Without --output, gpg only prints the text and leaves the file alone
+    result = subprocess.run(["gpg", "--quiet", "--decrypt", os.path.join(store, entry + ".gpg")], capture_output=True)
+    if result.returncode:
+        return None, result.stderr.decode(errors="replace").strip()
+    return result.stdout, ""
+
+
+no_answer = []
+
+
+def leaked_hashes(start):
+    """Hashes that begin with these 5 characters and how often they leaked, or None if there is no usable answer"""
+    # Padding hides from the network how long the answer is. Those lines have a count of 0
+    request = urllib.request.Request(SERVICE + start, headers={"Add-Padding": "true", "User-Agent": "passcheck"})
+    for wait in (1, 3, 0):
+        if len(no_answer) >= 5:  # the connection is gone, don't wait for all the others
+            return None
+        try:
+            with urllib.request.urlopen(request, timeout=20) as answer:
+                lines = [ANSWER.fullmatch(line) for line in answer.read(5_000_000).decode().split()]
+            if lines and all(lines):
+                return {start + line[1]: int(line[2]) for line in lines}
+        except (OSError, ValueError, http.client.HTTPException):
+            pass
+        time.sleep(wait)
+    no_answer.append(start)
+    return None
+
+
+def main():
+    try:
+        options, folders = getopt.gnu_getopt(sys.argv[1:], "oy:h", ["help"])
+        options = dict(options)
+        years = float(options.get("-y", 5))
+    except (getopt.GetoptError, ValueError) as error:
+        sys.exit(f"{error}\n\n{__doc__}")
+    if "-h" in options or "--help" in options:
+        return print(__doc__)
+    if len(folders) > 1:
+        sys.exit(__doc__)
+    offline = "-o" in options
+    store = os.path.realpath(os.environ.get("PASSWORD_STORE_DIR", os.path.expanduser("~/.password-store")))
+    entries = find_entries(store, folders[0] if folders else "")
+    if not entries:
+        sys.exit(f"No entries found in {os.path.join(store, *folders)}")
+
+    # Try it with a password that is known to be leaked, before trusting any "not found"
+    if not offline:
+        known = sha1("password")
+        if not (leaked_hashes(known[:5]) or {}).get(known):
+            sys.exit("Self-test failed: haveibeenpwned.com gave no usable answer. Nothing was checked.\n"
+                     "Is there an internet connection? Use -o for everything except leaked passwords.")
+        print("Self-test passed, the service finds a known leaked password", file=sys.stderr)
+
+    current, former = defaultdict(list), defaultdict(list)  # hash of the password: entries
+    unusual, short, without, failed = defaultdict(list), [], [], []
+    for number, entry in enumerate(entries, 1):
+        text, reason = read_note(store, entry)
+        if text is None:
+            failed.append(entry)
+            if len(failed) == 3 and number == 3:
+                sys.exit(f"\nCan't decrypt anything, stopping. gpg says:\n{reason}")
+        else:
+            password, others, remarks = understand(text)
+            for remark in remarks:
+                unusual[remark].append(entry)
+            if password:
+                current[sha1(password)].append(entry)
+                if len(password) < SHORT:
+                    short.append(entry)
+            elif not others:
+                without.append(entry)
+            for other in others:
+                former[sha1(other)].append(entry)
+        print(f"\rRead {number} of {len(entries)}", end="", file=sys.stderr, flush=True)
+    print(file=sys.stderr)
+
+    leaks, unchecked = {}, set()
+    if not offline:
+        digests = set(current) | set(former)
+        print(f"Checking {len(digests)} different passwords", file=sys.stderr)
+        starts = sorted({digest[:5] for digest in digests})
+        answers = dict(zip(starts, ThreadPoolExecutor(8).map(leaked_hashes, starts)))
+        for digest in digests:
+            answer = answers[digest[:5]]
+            if answer is None:
+                unchecked.update(current.get(digest, []) + former.get(digest, []))
+            elif answer.get(digest):
+                leaks[digest] = answer[digest]
+
+    changes = last_changes(store)
+
+    def changed(entry):
+        return changes.get(same_name(entry), (None, False))
+
+    def show(title, groups):
+        print(f"\n{title}")
+        for heading, names in groups:
+            if heading:
+                print(f"  {heading}")
+            for name in names:
+                when, exact = changed(name)
+                year = time.strftime("%Y", time.localtime(when)) if when else "?"
+                name = "".join(letter if letter.isprintable() else "?" for letter in name)
+                print(f"    {year if exact or not when else '<=' + year:>6}  {name}")
+
+    print("The year is the last change of the entry, <= if it may be older, ? if unknown")
+    leaked = sorted((digest for digest in leaks if digest in current), key=lambda digest: (-len(current[digest]), -leaks[digest]))
+    if leaked:
+        show("LEAKED, change these first",
+             [(f"in leaks {leaks[digest]:,} times, used by {len(current[digest])}", current[digest]) for digest in leaked])
+    maybe = sorted({entry for digest in leaks for entry in former.get(digest, [])})
+    if maybe:
+        show("MAYBE LEAKED, a password that is not in the first line. Fine if it is a former one", [("", maybe)])
+    reused = sorted((names for digest, names in current.items() if len(names) > 1 and digest not in leaks), key=len, reverse=True)
+    if reused:
+        show("REUSED" + ("" if offline else ", but not known to be leaked"),
+             [(f"same password for {len(names)}", names) for names in reused])
+    if short:
+        show(f"SHORT, fewer than {SHORT} characters", [("", short)])
+    limit = time.time() - years * 365.25 * 24 * 3600
+    old = sorted((entry for entry in entries if changed(entry)[0] and changed(entry)[0] < limit), key=lambda entry: changed(entry)[0])
+    if old:
+        show(f"OLD, not changed for {years:g} years, oldest first. Still needed?", [("", old)])
+    if unusual:
+        show("UNUSUAL, worth a look", sorted(unusual.items()))
+    if without:
+        show("NO PASSWORD found, only notes", [("", without)])
+    if unchecked:
+        show("NOT CHECKED for leaks, no answer from the service. Try again", [("", sorted(unchecked))])
+    if failed:
+        show("NOT CHECKED, can't be decrypted", [("", failed)])
+
+    def total(name, names, extra=""):
+        print(f"  {name:<13}{len(set(names)):>5}{extra}")
+
+    print(f"\nTotals, {len(entries)} entries")
+    if not offline:
+        total("leaked", [name for digest in leaked for name in current[digest]], f"  ({len(leaked)} different passwords)")
+        total("maybe leaked", maybe)
+    total("reused", [name for names in reused for name in names], f"  ({len(reused)} different passwords)")
+    total("short", short)
+    total("old", old, "" if changes else "  (no git history, so the age is unknown)")
+    total("unusual", [name for names in unusual.values() for name in names])
+    total("no password", without)
+    total("not checked", list(unchecked) + failed)
+
+
+if __name__ == "__main__":
+    try:
+        sys.stdout.reconfigure(errors="backslashreplace")
+        main()
+    except KeyboardInterrupt:
+        print("\nStopped", file=sys.stderr)
+        os._exit(130)  # without waiting for answers from the network
+    except BrokenPipeError:  # "passcheck | head"
+        os._exit(1)

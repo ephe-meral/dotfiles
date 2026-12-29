@@ -14,7 +14,7 @@ entries=$(cd "$store" && find -L . -name .git -prune -o -type f -name '*.gpg' -p
     sed -e 's|^\./||' -e 's|\.gpg$||' | sort)
 
 for term in "$@"; do
-    entries=$(printf '%s\n' "$entries" | grep -i -- "$term")
+    entries=$(printf '%s\n' "$entries" | grep -iF -- "$term")
 done
 
 if [ -z "$entries" ]; then
@@ -24,4 +24,4 @@ fi
 
 selected=$(printf '%s\n' "$entries" | fzf --height 40% --reverse) || exit 1
 echo "Copying password for: $selected"
-exec pass show -c "$selected"
+exec pass show -c -- "$selected"

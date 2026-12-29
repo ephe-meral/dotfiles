@@ -1,0 +1,36 @@
+#!/bin/sh
+# passnew - make a new entry in pass with a password from phrase, and open it to add user, mail and notes
+# Usage: passnew NAME [options for phrase]     for example: passnew web/example -m 24
+# Never touches an entry that exists. At the end the password is copied. The editor is $EDITOR
+# Needs pass and phrase
+
+name=$1
+case $name in
+    "" | -*) echo "Usage: passnew NAME [options for phrase]" >&2; exit 1 ;;
+    # pass reads some of these as another name, and would overwrite that one without asking
+    /* | */ | .* | *//* | */.* | */-* | *[[:cntrl:]]*) echo "This can't be used as a name" >&2; exit 1 ;;
+esac
+shift
+
+entry=${PASSWORD_STORE_DIR:-$HOME/.password-store}/$name.gpg
+if [ -e "$entry" ] || [ -L "$entry" ]; then
+    echo "$name already exists. Change it with: pass edit $name" >&2
+    exit 1
+fi
+
+own=$(dirname "$(readlink "$0" || echo "$0")")
+password=$("$own/phrase" "$@") || exit 1
+case $password in
+    "" | *"
+"*) echo "This needs exactly one password, nothing was saved" >&2; exit 1 ;;
+esac
+
+# Through a pipe, so that the password is never visible in the list of processes
+printf '%s\n' "$password" "---" "site: " "user: " "mail: " "pass: " | pass insert -m "$name" >/dev/null || {
+    echo "Not saved" >&2
+    [ -e "$entry" ] && echo "There may be a broken entry now, remove it with: pass rm $name" >&2
+    exit 1
+}
+echo "Saved as $name" >&2
+pass edit "$name"
+pass show -c "$name"

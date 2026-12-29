@@ -8,6 +8,10 @@ Host *
   UseKeychain yes
   AddKeysToAgent yes
 
+  # Post-quantum encryption first, macOS prefers a classical one by default.
+  # Needs OpenSSH 9.9 or newer, on older systems remove the first name
+  KexAlgorithms ^mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com
+
   # Only offer the keys listed here. Every machine has its own id_ed25519.
   IdentitiesOnly yes
   IdentityFile ~/.ssh/id_ed25519
