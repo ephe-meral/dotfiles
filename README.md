@@ -49,7 +49,7 @@ $ ~/projects/dotfiles/setup.sh
 
 `setup.sh` asks before linking each config and every script in `bin/`. An existing file is kept as `[name].before-dotfiles`. It can run again at any time, for example after adding a script. Then open a new terminal and set up [git](#5-git).
 
-Machine-specific SSH hosts go into `~/.ssh/config.local`, also keys other than `id_ed25519` and `id_rsa`. If `ssh` stops with "Bad SSH2 KexAlgorithms", the system is too old for the post-quantum setting, see `ssh/config`.
+Machine-specific SSH hosts go into `~/.ssh/config.local`, `sshnew` adds them. So do keys other than `id_ed25519` and `id_rsa`. If `ssh` stops with "Bad SSH2 KexAlgorithms", the system is too old for the post-quantum setting, see `ssh/config`.
 
 The shell is plain zsh with two plugins from the `Brewfile`. Tokens and other secrets go into `pass`, not into these files.
 
@@ -146,3 +146,33 @@ $ passcheck -y 8                      # old means 8 years instead of 5
 ```
 
 The list contains entry names, so it shouldn't be shared.
+
+#### sshnew
+
+Adds a server: puts this machine's key on it, tests it, and saves the server in `~/.ssh/config.local`, so that `ssh NAME` is enough. Then it shows which keys the server accepts. The first time it asks for the server's password, or uses an older key that still works.
+
+```
+$ sshnew backup joe@203.0.113.7       # then: ssh backup
+$ sshnew phone joe@192.0.2.8:8022 "Termux, needs the VPN"
+```
+
+#### sshcheck
+
+Shows which keys the servers in `~/.ssh/config.local` accept for the user that logs in. It only reads.
+
+```
+$ sshcheck                            # all servers
+$ sshcheck backup                     # only one
+```
+
+| Shown | Meaning |
+|---|---|
+| `this machine` | The key in `~/.ssh/id_ed25519` |
+| Another name | A key of which the `.pub` file is in `~/.ssh`. Put those of all own devices there, for example as `phone.pub` |
+| `UNKNOWN` | Somebody else's key, or an own one without a `.pub` file here |
+| `UNREADABLE` | A line it does not understand, look at it on the server |
+| `NOT CHECKED` | Not reachable, no access, or no keys found. Says nothing about the server |
+
+Both don't remove anything. To remove a key, edit `~/.ssh/authorized_keys` on the server, and stay logged in until a second login has worked.
+
+**A new machine** can't add itself, as the servers don't know it yet. Copy its `.pub` file to a machine that has access, and run `ssh-copy-id -f -i new.pub NAME` for each server there. The `.pub` file isn't secret. Then run `sshnew` on the new machine, as each one has its own list.

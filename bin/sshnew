@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""sshnew - add a server to ~/.ssh/config.local, put this machine's key on it, and show which keys it accepts
+
+Usage: sshnew NAME [USER@]HOST[:PORT] [note]
+       for example: sshnew backup joe@203.0.113.7:2222 rented until May
+
+After that, "ssh NAME" is enough. The first time, it asks for the server's password or uses an
+older key. The server is only saved if this machine's key works. Nothing is ever removed, neither
+servers nor keys. An IPv6 address with a port needs brackets: [2001:db8::1]:2222
+"""
+import fcntl, os, re, shlex, signal, subprocess, sys, tempfile, time
+
+SSH = os.path.expanduser("~/.ssh")
+KEY, LIST = os.path.join(SSH, "id_ed25519"), os.path.join(SSH, "config.local")
+
+
+def output(*command):
+    result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True)
+    return (result.stdout + result.stderr).decode(errors="replace")
+
+
+def read(path):
+    with open(path, errors="replace") as file:
+        return file.read()
+
+
+def understand(address):
+    """User, host and port. Only plain characters, as they end up in the config"""
+    match = re.fullmatch(r"(?:([A-Za-z0-9_][A-Za-z0-9._-]*)@)?(?:\[([0-9A-Fa-f:.]+)\](?::([0-9]+))?|([0-9A-Fa-f]*:[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*)"
+                         r"|([A-Za-z0-9_][A-Za-z0-9._-]*)(?::([0-9]+))?)", address, re.A)
+    if not match:
+        sys.exit("This doesn't look like an address, it should be HOST, USER@HOST or USER@HOST:PORT")
+    port = match[3] or match[6]
+    if port and not 0 < int(port) < 65536:
+        sys.exit(f"There is no port {port}")
+    return match[1], match[2] or match[4] or match[5], port and str(int(port))
+
+
+def settings(name):
+    """What ssh makes of a name: user, host and port"""
+    found = dict(line.split(" ", 1) for line in output("ssh", "-G", "--", name).splitlines() if " " in line)
+    return found.get("user"), found.get("hostname", "").lower(), found.get("port")
+
+
+def load_key():
+    """Make sure that the key can be used without a question, and return its fingerprint"""
+    if not os.path.exists(KEY):
+        sys.exit(f"No key in {KEY}, make one: ssh-keygen -t ed25519 -C [machine name]")
+    if not os.path.exists(KEY + ".pub"):
+        sys.exit(f"The public half is missing, this brings it back: ssh-keygen -y -f {KEY} > {KEY}.pub")
+    fingerprint = output("ssh-keygen", "-lf", KEY + ".pub").split()[1]
+    open_key = subprocess.run(["ssh-keygen", "-y", "-P", "", "-f", KEY], stdin=subprocess.DEVNULL, capture_output=True)
+    if open_key.returncode == 0:
+        fits = open_key.stdout.decode().split()[1] == read(KEY + ".pub").split()[1]
+    else:
+        mac = sys.platform == "darwin"
+        if mac:
+            output("ssh-add", "--apple-load-keychain")
+        if fingerprint not in output("ssh-add", "-l"):
+            if subprocess.run(["ssh-add"] + (["--apple-use-keychain"] if mac else []) + [KEY]).returncode:
+                sys.exit("The key could not be unlocked, nothing was changed")
+        fits = fingerprint in output("ssh-add", "-l")
+    if not fits:
+        sys.exit(f"{KEY}.pub doesn't belong to {KEY}, nothing was changed")
+    return fingerprint
+
+
+def try_login(name, fingerprint):
+    """None if this machine's key works, otherwise the reason. Can ask if the server is the right one"""
+    # The log goes to a file, because a jump host on the way writes the same messages to the normal output
+    with tempfile.NamedTemporaryFile() as file, tempfile.TemporaryFile() as others:
+        process = subprocess.Popen(
+            ["ssh", "-v", "-E", file.name, "-N", "-o", "PreferredAuthentications=publickey", "-o", "ConnectTimeout=10",
+             "-o", "IdentitiesOnly=yes", "-o", "ControlPath=none", "-o", "ClearAllForwardings=yes", "-i", KEY, "--", name],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=others)
+        how, end = None, time.time() + 120
+        try:
+            while not how and process.poll() is None and time.time() < end:
+                time.sleep(0.1)
+                how = re.search(r'^(?:debug1: )?Authenticated to .* using "(.*?)"', read(file.name), re.M)
+        finally:
+            process.terminate()
+            process.wait()
+        log = read(file.name)
+        others.seek(0)
+        other_log = others.read().decode(errors="replace")
+    how = re.search(r'^(?:debug1: )?Authenticated to .* using "(.*?)"', log, re.M)
+    accepted = re.findall(r"^debug1: Server accepts key: .*(SHA256:\S+)", log, re.M)
+    if how and how[1] == "publickey":
+        return None if accepted and accepted[-1] == fingerprint else "older key"
+    if how:
+        return f"The server lets you in without a key ({how[1]})"
+    if "IDENTIFICATION HAS CHANGED" in log:
+        _, host, port = settings(name)
+        known_as = shlex.quote(host if port == "22" else f"[{host}]:{port}")
+        return ("This server identifies itself differently than last time. It was set up again, or somebody is in between.\n"
+                f"Check with whoever runs it. If it's fine, try again after: ssh-keygen -R {known_as}\n")
+    if "Permission denied" in log:
+        return "no key"
+    problems = [line for line in (other_log + log).splitlines() if line.strip() and not line.startswith(("debug", "OpenSSH", "**"))]
+    return "".join(letter if letter.isprintable() else "?" for letter in problems[-1].rstrip(".")) if problems else "The server doesn't answer"
+
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help"):
+        return print(__doc__)
+    if len(sys.argv) < 3:
+        sys.exit("Usage: sshnew NAME [USER@]HOST[:PORT] [note]")
+    name = sys.argv[1]
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", name, re.A):
+        sys.exit("The name can only have letters, digits and . _ -")
+    user, host, port = understand(sys.argv[2])
+    note = "".join(letter if letter.isprintable() else " " for letter in " ".join(sys.argv[3:]))
+    if not settings(name)[1]:
+        sys.exit(f"The SSH config has a mistake, nothing was changed:\n{output('ssh', '-G', '--', name).strip()}")
+    if settings(name)[1] != name.lower():
+        sys.exit(f"{name} already stands for {settings(name)[1] or 'something'} in the SSH config")
+    fingerprint = load_key()
+
+    entry = [f"# Added {time.strftime('%Y-%m-%d')}" + (f": {note}" if note else ""), f"Host {name}", f"  HostName {host}"]
+    entry += [f"  User {user}"] * bool(user) + [f"  Port {port}"] * bool(port)
+
+    # Write the entry first, so that everything below uses exactly the settings that "ssh NAME" will have.
+    # If anything goes wrong, the file is cut back to what it was
+    with open(os.open(LIST, os.O_RDWR | os.O_CREAT, 0o600), "rb+") as file:
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            sys.exit("Another sshnew is running")
+        before = file.read()
+        if re.search(rf'^\s*host[\s=](.*[\s"=])?{re.escape(name)}(["\s]|$)', before.decode(errors="replace"), re.I | re.M):
+            sys.exit(f"{name} is already in ~/.ssh/config.local")
+        gap = b"" if not before else b"\n" if before.endswith(b"\n") else b"\n\n"
+        added = gap + ("\n".join(entry) + "\n").encode(errors="replace")
+        done = False
+        try:
+            file.write(added)
+            file.flush()
+            real = settings(name)
+            if real[1:] != (host.lower(), port or "22") or user and real[0] != user:
+                if real[1] == name.lower():
+                    sys.exit("ssh doesn't read ~/.ssh/config.local. Is ~/.ssh/config linked, see setup.sh?")
+                sys.exit(f"Another rule in the SSH config changes this to {real[0]}@{real[1]}:{real[2]}, nothing was saved")
+
+            print("Testing the login...", flush=True)
+            problem = try_login(name, fingerprint)
+            if problem in ("no key", "older key"):
+                # -f because otherwise it does nothing if an older key still works
+                try:
+                    failed = subprocess.run(["ssh-copy-id", "-f", "-o", "ConnectTimeout=10", "-i", KEY + ".pub", name],
+                                            stdout=subprocess.DEVNULL, timeout=180).returncode
+                except subprocess.TimeoutExpired:
+                    failed = True
+                if failed:
+                    sys.exit("Could not add the key, nothing was saved")
+                problem = try_login(name, fingerprint)
+                if problem in ("no key", "older key"):
+                    sys.exit("The key was copied, but the server doesn't accept it. Maybe it keeps its keys elsewhere, or\n"
+                             "doesn't allow keys for this user. The server was not saved, the key may still be on it")
+                if not problem:
+                    print(f"Added your key to {host}, and it works")
+            elif not problem:
+                print(f"Your key is already on {host}, and it works")
+            if problem:
+                sys.exit(f"{problem.strip()}\nNothing was saved")
+            done = True
+        finally:
+            if not done:
+                file.seek(0)
+                same_file = os.path.exists(LIST) and os.path.samestat(os.stat(LIST), os.fstat(file.fileno()))
+                if same_file and file.read() == before + added:
+                    file.truncate(len(before))
+                else:
+                    print(f"config.local was changed in the meantime, look if {name} is still in it", file=sys.stderr)
+    print(f"Saved as {name} in ~/.ssh/config.local\n", flush=True)
+    os.execv(sys.executable, [sys.executable, os.path.join(os.path.dirname(os.path.realpath(__file__)), "sshcheck"), name])
+
+
+if __name__ == "__main__":
+    # Also clean up when the terminal is closed
+    for number in signal.SIGHUP, signal.SIGTERM:
+        signal.signal(number, lambda *_: sys.exit(1))
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit("\nStopped, nothing was saved")
+    except OSError as error:
+        sys.exit(f"Stopped: {error}")

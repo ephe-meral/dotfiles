@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""sshcheck - show which SSH keys your servers accept: this machine's, your others, and unknown ones
+
+Usage: sshcheck [NAME]...     without a name: all servers in ~/.ssh/config.local
+
+  this machine   the key in ~/.ssh/id_ed25519
+  other names    the key is in a .pub file in ~/.ssh, so put those of your other devices there
+  UNKNOWN        somebody else's key, or yours without a .pub file here
+  UNREADABLE     a line it doesn't understand, look at it on the server
+  NOT CHECKED    not reachable, no access, or no keys found. Says nothing about the server
+
+Only reads. It looks at the files where servers normally keep the keys of the user that you log
+in as. A server can also keep them elsewhere. There is a note if its settings say so, or can't be read.
+"""
+import base64, hashlib, os, re, secrets, shlex, signal, subprocess, sys, threading
+from concurrent.futures import ThreadPoolExecutor
+
+SSH = os.path.expanduser("~/.ssh")
+SECONDS, BYTES = 30, 2_000_000  # limits for a server that never finishes
+KEY = re.compile(r"((?:ssh|ecdsa|sk)-[\w@.-]+)[ \t]+([A-Za-z0-9+/]+=*)(?:[ \t]+(.*))?$", re.A | re.S)
+OPTIONS = re.compile(r'(?:\\"|[^\s"\\]|\\(?!")|"(?:\\"|[^"\\]|\\(?!"))*")+[ \t]+')  # they can have spaces inside of quotes
+NORMAL = re.compile(r"(%h/|~/)?\.ssh/authorized_keys2?$")
+REMOTE = r"""echo; echo MARK
+for f in "$HOME/.ssh/authorized_keys" "$HOME/.ssh/authorized_keys2" /etc/dropbear/authorized_keys; do
+    [ ! -e "$f" ] || { [ "$f" = /etc/dropbear/authorized_keys ] && [ ! -r "$f" ]; } || cat "$f" || exit 9; echo
+done
+echo MARK
+for f in "$PREFIX"/etc/ssh/sshd_config "$PREFIX"/etc/ssh/sshd_config.d/*.conf; do
+    if [ -r "$f" ]; then grep -Ei "^[[:space:]]*(AuthorizedKeys|TrustedUserCAKeys)" "$f"; elif [ -e "$f" ]; then echo HIDDEN; fi
+done
+echo MARK"""
+
+
+def clean(text):
+    return "".join(letter if letter.isprintable() else "?" for letter in text)
+
+
+def parse(line):
+    """Options, type, key and comment of a line, or None"""
+    match, options = KEY.match(line), ""
+    if not match:
+        start = OPTIONS.match(line)
+        match = start and KEY.match(line[start.end():])
+        if not match:
+            return None
+        options = start[0].strip()
+    try:
+        data = base64.b64decode(match[2], validate=True)
+    except ValueError:
+        return None
+    if data[4:4 + int.from_bytes(data[:4], "big")] != match[1].encode():
+        return None
+    return options, match[1], data, match[3] or ""
+
+
+def own_keys():
+    names = {}
+    for file in sorted(os.listdir(SSH), key=lambda file: (file != "id_ed25519.pub", file)):
+        if file.endswith(".pub") and os.path.isfile(os.path.join(SSH, file)):
+            with open(os.path.join(SSH, file), errors="replace") as lines:
+                for key in filter(None, map(parse, lines)):
+                    name = file if file == "this machine.pub" else file[:-4]
+                    names.setdefault(key[2], "this machine" if file == "id_ed25519.pub" else clean(name))
+    return names
+
+
+def servers():
+    """The names after "Host" in config.local, without patterns like *.example.com"""
+    names = []
+    try:
+        with open(os.path.join(SSH, "config.local"), errors="replace") as lines:
+            for line in lines:
+                match = re.match(r"\s*host(?:\s*=\s*|\s+)(.*)", line, re.I)
+                if match:
+                    try:
+                        found = shlex.split(match[1], comments=True)
+                    except ValueError:  # a quote without an end
+                        found = match[1].split()
+                    names += [name for name in found if not re.search(r"[*?!]", name)]
+    except FileNotFoundError:
+        pass
+    return list(dict.fromkeys(names))
+
+
+running = set()
+
+
+def run(command):
+    """What a command prints, its errors and exit code. Stops it if it takes too long or prints too much"""
+    process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               start_new_session=True)
+    running.add(process)
+    result, late = {}, []
+
+    def read(name, stream):
+        result[name] = stream.read(BYTES)
+        if len(result[name]) == BYTES:
+            process.kill()
+
+    def stop():
+        late.append(True)
+        process.kill()
+
+    timer = threading.Timer(SECONDS, stop)
+    readers = [threading.Thread(target=read, args=item, daemon=True)
+               for item in (("out", process.stdout), ("errors", process.stderr))]
+    for thread in [timer] + readers:
+        thread.start()
+    try:
+        process.wait()
+        for thread in readers:
+            thread.join(2)
+    finally:
+        timer.cancel()
+        process.kill()
+        running.discard(process)
+    errors = result.get("errors", b"").decode(errors="replace")
+    return result.get("out", b"").decode(errors="replace"), f"no end after {SECONDS} seconds" if late else errors, process.returncode
+
+
+def check(name, own):
+    """Lines to print, and if it worked"""
+    settings = dict(line.split(" ", 1) for line in run(["ssh", "-G", "--", name])[0].splitlines() if " " in line)
+    lines = [f"{clean(name)}  ({clean(settings.get('user', '?'))}@{clean(settings.get('hostname', '?'))})"]
+    mark = secrets.token_hex(16)  # so that nothing else the server prints can be mistaken for the answer
+    script = REMOTE.replace("MARK", mark)
+    out, errors, code = run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", name, "sh -c " + shlex.quote(script)])
+    parts = re.split(rf"^{mark}\r?$", out, flags=re.M)
+    if len(parts) != 4:
+        # 255 is a problem of the connection. Everything else comes from the server, which can say anything
+        reason = [line for line in errors.splitlines() if line.strip()] if code == 255 or errors.startswith("no end") else []
+        return lines + [f"  NOT CHECKED    {clean(reason[-1])[:200] if reason else 'the server gave no usable answer'}"], False
+
+    # Only at line ends, as the server does it. Other characters could be used to fake a line
+    found = [line.strip(" \t\r") for line in parts[1].split("\n")]
+    found = [line for line in found if line and not line.startswith("#")]
+    seen = set()
+    for line in found:
+        key = parse(line)
+        if not key:
+            lines.append(f"  UNREADABLE     {clean(line)[:60]}")
+            continue
+        options, kind, data, comment = key
+        seen.add(data)
+        print_ = base64.b64encode(hashlib.sha256(data).digest()).decode().rstrip("=")
+        # The comment is only what somebody wrote there, what counts is the key
+        lines.append(f"  {own.get(data, 'UNKNOWN'):<14} {clean(comment)[:60] or '(no comment)'}  {clean(kind)}  SHA256:{print_}")
+        if options:
+            lines.append(f"  {'':<14} only with: {clean(options)[:100]}" if "cert-authority" not in options.lower() else
+                         f"  {'':<14} CERTIFICATE AUTHORITY, lets in every key that it signed: {clean(options)[:100]}")
+    if not seen:
+        return lines + ["  NOT CHECKED    found no keys, so this server probably keeps them elsewhere"], False
+    if own and "this machine" in own.values() and not any(own.get(data) == "this machine" for data in seen):
+        lines.append("  NOTE           this machine's key is not on it, add it with ssh-copy-id")
+    for setting in filter(None, map(str.strip, parts[2].split("\n"))):
+        if setting == "HIDDEN":
+            lines.append("  NOTE           its settings can't be read, so it may accept more keys than these")
+            break
+        name_, *values = setting.replace("=", " ").split() or [""]
+        if name_.lower() == "authorizedkeysfile" and not all(map(NORMAL.match, values)) or \
+                name_.lower() in ("authorizedkeyscommand", "trustedusercakeys") and values != ["none"]:
+            lines.append(f"  NOTE           the server may accept more keys than these: {clean(setting.strip())[:120]}")
+    return lines, True
+
+
+def main():
+    names = sys.argv[1:]
+    if any(name in ("-h", "--help") for name in names):
+        return print(__doc__)
+    if any(name.startswith("-") or not name for name in names):
+        sys.exit("Usage: sshcheck [NAME]...")
+    names = names or servers()
+    if not names:
+        sys.exit("No servers in ~/.ssh/config.local, add one with sshnew")
+    own = own_keys()
+    fine = True
+    for lines, worked in ThreadPoolExecutor(8).map(lambda name: check(name, own), names):
+        print("\n".join(lines), flush=True)
+        fine = fine and worked
+    sys.exit(0 if fine else 1)
+
+
+def stop(*_):
+    for process in list(running):
+        process.kill()
+    os._exit(130)
+
+
+if __name__ == "__main__":
+    for number in signal.SIGINT, signal.SIGHUP, signal.SIGTERM:
+        signal.signal(number, stop)
+    try:
+        sys.stdout.reconfigure(errors="backslashreplace")
+        main()
+    except BrokenPipeError:  # "sshcheck | head"
+        stop()
