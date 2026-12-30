@@ -150,7 +150,7 @@ _ask_or_run() {
     zle accept-line
   elif [[ -n $_ask_waiting ]]; then
     zle _ask
-  elif [[ $BUFFER != *[\|\;\<\>\&\$\`]* && $words[1] =~ "^[[:alpha:]][[:alpha:]',?]*$" ]] &&
+  elif [[ $BUFFER != "ask -s "* && $BUFFER != *[\|\;\<\>\&\$\`]* && $words[1] =~ "^[[:alpha:]][[:alpha:]',?]*$" ]] &&
        [[ $#words -gt 1 || $words[1] == *\? ]] &&
        { [[ $words[-1] == *\? ]] || ! whence -- $words[1] >/dev/null }; then
     zle _ask
@@ -178,11 +178,29 @@ alias gpc='git push --set-upstream origin HEAD'
 # Tab completion: ignore upper/lower case, and if nothing starts with the text, look in the middle of names
 zstyle ':completion:*' matcher-list 'm:{[:lower:][:upper:]}={[:upper:][:lower:]}' 'm:{[:lower:][:upper:]}={[:upper:][:lower:]} l:|=* r:|=*'
 
-# "ask ..." puts the command into the prompt instead of only printing it. With -s it's for another
-# machine, and in a pipe something else wants it, so then it only prints
-ask() {
-  [[ -t 1 && $1 != -s ]] || { command ask "$@"; return }
-  local suggestion
-  suggestion=$(command ask "$@") || return
-  [[ -z $suggestion ]] || print -rz -- "$suggestion"
+# "ask ..." puts the command into the prompt and shares the conversation from above. With -s it's
+# for another machine, and in a pipe something else wants the command, so then it only prints
+function ask {
+  if [[ ! -t 1 || $1 == -s || $# -eq 0 ]]; then
+    command ask "$@"
+    return
+  fi
+  (( EPOCHSECONDS - _ask_time > 900 )) && _ask_log=
+  local file=$(mktemp) suggestion text failed
+  suggestion=$(ASK_LOG=${_ask_log[-6000,-1]} command ask "$@" 2>|$file)
+  failed=$?
+  text=$(<$file)
+  command rm -f $file
+  [[ -z $text ]] || print -r -- $text
+  (( failed )) && return $failed
+  _ask_log+="User: $*"$'\n'"You: $text${suggestion:+ \$ $suggestion}"$'\n'
+  _ask_time=$EPOCHSECONDS _ask_waiting= _ask_ran=
+  if [[ -n $suggestion ]]; then
+    print -rz -- $suggestion
+  elif [[ $text == *\? ]]; then
+    _ask_waiting=1
+    print "(your next line goes to Claude, an empty one stops that)"
+  fi
 }
+alias ask='noglob ask' # so that ? and * can be used in questions
+setopt no_bang_hist # a ! is just a !, it doesn't insert older commands

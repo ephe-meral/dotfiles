@@ -75,7 +75,9 @@ think() {
         --strict-mcp-config --setting-sources "" --no-session-persistence \
         --settings '{"permissions":{"deny":["Read"]}}' --system-prompt "$prompt$lookup")
     code=$?
-    printf '%s\n' "$answer" | LC_ALL=C tr -d '\000-\010\013-\037\177' # no control characters
+    # No control characters, and no invisible ones that could make a command look different
+    printf '%s\n' "$answer" | LC_ALL=C perl -pe 'tr/\x00-\x08\x0b-\x1f\x7f//d;
+        s/\xc2[\x80-\x9f]|\xe2\x80[\x8b-\x8f\xa8-\xae]|\xe2\x81[\xa0-\xaf]|\xef\xbb\xbf//g'
     return $code
 }
 words=$*
@@ -93,13 +95,17 @@ ${text:-There is none. Answer without it}"
     reply=$(think) || { echo "${reply:-Claude did not answer}" >&2; exit 1; }
 fi
 text=$(printf '%s\n' "$reply" | grep -v -e '^\$ ' -e '^MAN ' -e '^```' -e '^$')
-command=$(printf '%s\n' "$reply" | sed -n 's/^\$ //p' | tail -1)
+command=$(printf '%s\n' "$reply" | sed -n 's/ *$//; s/^\$ //p' | tail -1)
 # Several commands, or one that goes on in the next line: only show them
 case $(printf '%s\n' "$reply" | grep -c '^\$ '):$command in
-    [01]:*\\ | [01]:*'<<'*) text=$reply command= ;;
+    [01]:*\\ | [01]:*'<<'* | [01]:*'&&' | [01]:*'|') text=$reply command= ;;
     [01]:*) ;;
     *) text=$reply command= ;;
 esac
+# Half a command, for example because of a quote that goes on in the next line. -n only reads it
+if [ -n "$here" ] && [ -n "$command" ] && ! zsh -fnc "$command" 2>/dev/null; then
+    text=$reply command=
+fi
 [ -n "$text$command" ] || text="Claude gave no usable answer, try to say it differently"
 [ -n "$text" ] && printf '%s\n' "$text" >&2
 [ -n "$command" ] && printf '%s\n' "$command"
