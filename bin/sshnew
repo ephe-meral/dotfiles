@@ -70,11 +70,14 @@ def load_key():
 
 def try_login(name, fingerprint):
     """None if this machine's key works, otherwise the reason. Can ask if the server is the right one"""
+    # Only the kind of this key, otherwise ssh may offer an older key first, and the server never sees this one
+    kind = read(KEY + ".pub").split()[0].replace("ssh-rsa", "rsa-sha2-512,rsa-sha2-256")
     # The log goes to a file, because a jump host on the way writes the same messages to the normal output
     with tempfile.NamedTemporaryFile() as file, tempfile.TemporaryFile() as others:
         process = subprocess.Popen(
             ["ssh", "-v", "-E", file.name, "-N", "-o", "PreferredAuthentications=publickey", "-o", "ConnectTimeout=10",
-             "-o", "IdentitiesOnly=yes", "-o", "ControlPath=none", "-o", "ClearAllForwardings=yes", "-i", KEY, "--", name],
+             "-o", "IdentitiesOnly=yes", "-o", "ControlPath=none", "-o", "ClearAllForwardings=yes",
+             "-o", f"PubkeyAcceptedAlgorithms={kind}", "-i", KEY, "--", name],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=others)
         how, end = None, time.time() + 120
         try:
