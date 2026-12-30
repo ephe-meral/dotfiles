@@ -174,3 +174,6 @@ zle -N _ask_or_run
 bindkey '^G' _ask
 bindkey '^M' _ask_or_run
 alias gpc='git push --set-upstream origin HEAD'
+
+# Tab completion: ignore upper/lower case, and if nothing starts with the text, look in the middle of names
+zstyle ':completion:*' matcher-list 'm:{[:lower:][:upper:]}={[:upper:][:lower:]}' 'm:{[:lower:][:upper:]}={[:upper:][:lower:]} l:|=* r:|=*'

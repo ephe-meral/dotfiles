@@ -33,7 +33,7 @@ $ brew install gnupg pass pass-otp fzf gh
 $ gpg --version
 ```
 
-GnuPG needs to be 2.5 or newer, older versions can't read the password store.
+GnuPG needs to be 2.5 or newer, older versions can't read the password store. If there is also a `gpg2`, `pass` prefers that one, so check it too.
 
 #### 2. SSH key
 
@@ -64,16 +64,27 @@ The shell is plain zsh with two plugins from the `Brewfile`. Tokens and other se
 
 #### 4. Password store
 
-Get the exported `pass` key from its secure location, import it and mark it as trusted. Without the trust, `pass` can read entries but not save them.
+Get the exported `pass` key from its secure location, import it and mark it as trusted. Without the trust, `pass` can read entries but not save them. The store lives in `~/projects` like everything else, and is only linked from where `pass` looks for it.
 
 ```
+$ export GPG_TTY=$(tty)
 $ gpg --import [key file]
 $ gpg -K
 $ gpg --quick-set-ownertrust [fingerprint] ultimate
 $ rm [key file]
-$ git clone [password store repo] ~/.password-store
+$ git clone [password store repo] ~/projects/[name]
+$ ln -s ~/projects/[name] ~/.password-store
 $ pass
 ```
+
+The key is a post-quantum one (Kyber together with a classical method), so that encrypted files that somebody collects today stay safe. To make a new one, and move a store to it:
+
+```
+$ gpg --quick-generate-key "[name]" pqc default never
+$ pass init [fingerprint]
+```
+
+`pass init` leaves folders with their own `.gpg-id` on their old key, and the git history keeps the files for the old key. More about this, backups and what to do if a device is lost is in the README of the password store.
 
 #### 5. Git
 
@@ -165,7 +176,7 @@ $ sshnew backup joe@203.0.113.7       # then: ssh backup
 $ sshnew phone joe@192.0.2.8:8022 "Termux, needs the VPN"
 ```
 
-If there is a `~/.ssh/recovery.pub`, it also asks whether to add that one. This is the recovery key: a spare for own servers, in case this machine is lost or broken. It's made once, and the private half (`~/.ssh/recovery`) belongs somewhere safe, not on a machine in daily use:
+If there is a `~/.ssh/recovery.pub`, it also asks whether to add that one. This is the recovery key: a spare for own servers, in case this machine is lost or broken. It's made once. The private half (`~/.ssh/recovery`) belongs into the password store and not on the disk, only the `.pub` file stays:
 
 ```
 $ ssh-keygen -t ed25519 -a 200 -C recovery -f ~/.ssh/recovery
