@@ -111,7 +111,7 @@ $ some-command 2>&1 | ask why does this fail
 $ ask -s debian restart nginx         # for another machine
 ```
 
-The first line works because of `zsh/zshrc`, which also remembers the conversation. `Ctrl-G` asks even if the line starts with a command, and on an empty line it starts over. Claude knows the scripts in `bin/` from the explanation at their top, and can look up one man page if it isn't sure. It gets the conversation, the folder, its file names and the commands that ran since, but not their output.
+The first line works because of `zsh/zshrc`, which also remembers the conversation. It also makes `ask` put its command into the prompt, ready to check and run. With `-s` or in a pipe it only prints. `Ctrl-G` asks even if the line starts with a command, and on an empty line it starts over. Claude knows the scripts in `bin/` from the explanation at their top, and can look up one man page if it isn't sure. It gets the conversation, the folder, its file names and the commands that ran since, but not their output.
 
 #### pfc
 
